@@ -114,7 +114,7 @@ const getNextMonthlyResetAt = (periodStart: Date, now: Date = new Date()): Date 
 };
 
 const App = () => {
-  const { isSignedIn, isLoaded, getToken, userId } = useAuth();
+  const { isSignedIn, isLoaded, getToken, userId, sessionId } = useAuth();
   const clerk = useClerk();
   const { data: subscription } = useSubscription({
     for: 'user',
@@ -284,17 +284,22 @@ const App = () => {
   useEffect(() => {
     if (!isLoaded || !clerk.loaded) return;
 
-    const tryTrackSignUp = (userId: string | undefined, signUp: (typeof clerk.client)['signUp']) => {
-      if (!userId) return;
-      const params = getSignUpEventParams(userId, {
+    const tryTrackSignUp = (
+      nextUserId: string | undefined,
+      nextSessionId: string | null | undefined,
+      signUp: (typeof clerk.client)['signUp'],
+    ) => {
+      if (!nextUserId) return;
+      const params = getSignUpEventParams(nextUserId, nextSessionId, {
         createdUserId: signUp.createdUserId,
+        createdSessionId: signUp.createdSessionId,
         status: signUp.status,
         strategy: signUp.verifications.externalAccount.strategy,
         emailAddress: signUp.emailAddress,
       });
       if (!params) return;
 
-      const key = signUpStorageKey(userId);
+      const key = signUpStorageKey(nextUserId);
       try {
         if (localStorage.getItem(key) === '1') return;
       } catch {
@@ -308,11 +313,11 @@ const App = () => {
       }
     };
 
-    tryTrackSignUp(userId ?? undefined, clerk.client.signUp);
-    return clerk.addListener(({ user: nextUser, client }) => {
-      tryTrackSignUp(nextUser?.id, client.signUp);
+    tryTrackSignUp(userId ?? undefined, sessionId, clerk.client.signUp);
+    return clerk.addListener(({ user: nextUser, session, client }) => {
+      tryTrackSignUp(nextUser?.id, session?.id, client.signUp);
     });
-  }, [isLoaded, clerk, userId]);
+  }, [isLoaded, clerk, userId, sessionId]);
 
   useEffect(() => {
     if (status !== 'done' || !isStackedLayout) return;
