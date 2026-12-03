@@ -121,9 +121,8 @@ const PaywallModal = ({
     if (opened && hasProPlan) onClose();
   }, [opened, hasProPlan, onClose]);
 
-  if (hasProPlan) return null;
-
-  const extraFreeRuns = freeCreditTotal !== null ? extraFreeRunsAfterSignup(freeCreditTotal) : 3;
+  const extraFreeRuns =
+    freeCreditTotal !== null ? extraFreeRunsAfterSignup(freeCreditTotal) : 3;
 
   const featureCopy =
     reason === 'savedLimit' || reason === 'coverLetter' || reason === 'gaps' || reason === 'history'
@@ -192,6 +191,8 @@ const PaywallModal = ({
     onSubscriptionChange();
     onClose();
   };
+
+  if (hasProPlan) return null;
 
   return (
     <Modal

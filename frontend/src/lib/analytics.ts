@@ -1,9 +1,9 @@
-type GtagCommand = 'config' | 'event' | 'get' | 'js' | 'set';
+type GtagCommand = 'config' | 'event' | 'js' | 'set';
 
 declare global {
   interface Window {
     dataLayer: unknown[];
-    gtag: (command: GtagCommand, ...args: unknown[]) => void;
+    gtag: (command: GtagCommand | 'get', ...args: unknown[]) => void;
   }
 }
 
