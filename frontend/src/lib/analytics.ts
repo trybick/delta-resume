@@ -137,9 +137,10 @@ export const initAnalytics = (id: string) => {
 export const trackEvent = (
   name: AnalyticsEventName | (string & {}),
   params?: AnalyticsEventParams,
-) => {
-  if (!measurementId) return;
+): boolean => {
+  if (!measurementId) return false;
   window.gtag('event', name, params);
+  return true;
 };
 
 export const createDebouncedTracker = (name: AnalyticsEventName, waitMs = 1000) => {

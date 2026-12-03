@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, Box, Container, Grid, useMantineTheme } from '@mantine/core';
 import { useMediaQuery } from '@mantine/hooks';
-import { useAuth } from '@clerk/clerk-react';
+import { useAuth, useClerk } from '@clerk/clerk-react';
 import { useSubscription } from '@clerk/clerk-react/experimental';
 import { IconAlertCircle } from '@tabler/icons-react';
 import AppHeader from './components/AppHeader';
@@ -21,6 +21,7 @@ import { useCoverLetter } from './hooks/useCoverLetter';
 import { useResumeDocument } from './hooks/useResumeDocument';
 import { usePaywall } from './hooks/usePaywall';
 import { AnalyticsEvents, trackEvent } from './lib/analytics';
+import { getSignUpEventParams, signUpStorageKey, snapshotFromClerk } from './lib/conversionTracking';
 import { ApiError, claimTailorRun, getTailorRun, patchTailorRunDecisions } from './lib/api';
 import { registerTokenGetter } from './lib/authToken';
 import { isProPlan as checkIsProPlan } from './lib/constants';
@@ -114,6 +115,7 @@ const getNextMonthlyResetAt = (periodStart: Date, now: Date = new Date()): Date 
 
 const App = () => {
   const { isSignedIn, isLoaded, getToken } = useAuth();
+  const clerk = useClerk();
   const { data: subscription } = useSubscription({
     for: 'user',
     enabled: isSignedIn === true,
@@ -278,6 +280,35 @@ const App = () => {
     void loadSavedResumes();
     void loadRuns();
   }, [isLoaded, isSignedIn, loadCredits, loadSavedResumes, loadRuns]);
+
+  useEffect(() => {
+    if (!isLoaded || !clerk.loaded) return;
+
+    const tryTrackSignUp = () => {
+      const snapshot = snapshotFromClerk(clerk);
+      if (!snapshot.userId) return;
+      const params = getSignUpEventParams(snapshot);
+      if (!params) return;
+
+      const key = signUpStorageKey(snapshot.userId);
+      try {
+        if (localStorage.getItem(key) === '1') return;
+      } catch {
+        return;
+      }
+      if (!trackEvent('sign_up', params)) return;
+      try {
+        localStorage.setItem(key, '1');
+      } catch {
+        return;
+      }
+    };
+
+    tryTrackSignUp();
+    return clerk.addListener(() => {
+      tryTrackSignUp();
+    });
+  }, [isLoaded, clerk]);
 
   useEffect(() => {
     if (status !== 'done' || !isStackedLayout) return;
