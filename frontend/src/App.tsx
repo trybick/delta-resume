@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, Box, Container, Grid, useMantineTheme } from '@mantine/core';
 import { useMediaQuery } from '@mantine/hooks';
-import { notifications } from '@mantine/notifications';
 import { useAuth } from '@clerk/clerk-react';
 import { useSubscription } from '@clerk/clerk-react/experimental';
 import { IconAlertCircle } from '@tabler/icons-react';
@@ -113,24 +112,6 @@ const getNextMonthlyResetAt = (periodStart: Date, now: Date = new Date()): Date 
   return resetAt;
 };
 
-const formatCreditsResetDate = (resetsAt: string): string =>
-  new Date(resetsAt).toLocaleDateString(undefined, {
-    month: 'short',
-    day: 'numeric',
-    year: 'numeric',
-    timeZone: 'UTC',
-  });
-
-const notifyProRunsExhausted = (resetsAt: string | null) => {
-  notifications.show({
-    color: 'cyan',
-    message:
-      resetsAt === null
-        ? "You've used this period's Pro runs. They reset next period."
-        : `You've used this period's Pro runs. They reset on ${formatCreditsResetDate(resetsAt)}.`,
-  });
-};
-
 const App = () => {
   const { isSignedIn, isLoaded, getToken } = useAuth();
   const { data: subscription } = useSubscription({
@@ -201,17 +182,6 @@ const App = () => {
     hasCreditsRemaining: credits !== null && credits.remaining > 0,
   });
 
-  const isProPlan = checkIsProPlan(credits);
-  const proSubscriptionItem = subscription?.subscriptionItems.find(
-    (item) => item.plan.slug === 'pro' && (item.status === 'active' || item.status === 'past_due'),
-  );
-  const proCreditsResetsAt =
-    proSubscriptionItem === undefined
-      ? null
-      : proSubscriptionItem.planPeriod === 'month' && proSubscriptionItem.periodEnd !== null
-        ? proSubscriptionItem.periodEnd.toISOString()
-        : getNextMonthlyResetAt(proSubscriptionItem.periodStart).toISOString();
-
   const runCountRef = useRef(0);
   const {
     status,
@@ -237,10 +207,6 @@ const App = () => {
           first_click: runCountRef.current === 0,
         });
       }
-      if (isProPlan) {
-        notifyProRunsExhausted(proCreditsResetsAt);
-        return;
-      }
       openPaywallRaw('credits');
     },
     onRequestFinished: () => void loadCredits(),
@@ -258,6 +224,16 @@ const App = () => {
   } = useCoverLetter();
 
   const isGuest = isSignedIn === false;
+  const isProPlan = checkIsProPlan(credits);
+  const proSubscriptionItem = subscription?.subscriptionItems.find(
+    (item) => item.plan.slug === 'pro' && (item.status === 'active' || item.status === 'past_due'),
+  );
+  const proCreditsResetsAt =
+    proSubscriptionItem === undefined
+      ? null
+      : proSubscriptionItem.planPeriod === 'month' && proSubscriptionItem.periodEnd !== null
+        ? proSubscriptionItem.periodEnd.toISOString()
+        : getNextMonthlyResetAt(proSubscriptionItem.periodStart).toISOString();
   const freeAccountTotal = credits?.freeAccountTotal ?? 4;
   const freeCreditTotal = credits !== null && credits.plan !== 'pro' ? freeAccountTotal : null;
   const freeTrialLabel = !isGuest
@@ -515,7 +491,6 @@ const App = () => {
   };
 
   const handleApplicationsClick = () => {
-    if (!isLoaded) return;
     if (isSignedIn !== true) {
       openPaywall('signUp');
       return;
@@ -558,10 +533,6 @@ const App = () => {
   const handleTailor = async () => {
     if (tailorActionInFlightRef.current) return;
     if (outOfCredits) {
-      if (isProPlan) {
-        notifyProRunsExhausted(proCreditsResetsAt);
-        return;
-      }
       openPaywall(isGuest ? 'signUp' : 'credits');
       return;
     }
@@ -745,7 +716,6 @@ const App = () => {
         opened={paywallReason !== null}
         reason={paywallReason ?? 'credits'}
         freeCreditTotal={freeCreditTotal}
-        creditsRemaining={credits?.isAuthenticated ? credits.remaining : null}
         onClose={closePaywall}
         onSubscriptionChange={loadCredits}
       />

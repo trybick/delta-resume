@@ -1,15 +1,5 @@
 import { useEffect, useRef } from 'react';
-import {
-  Button,
-  FocusTrap,
-  List,
-  Modal,
-  Paper,
-  Stack,
-  Text,
-  ThemeIcon,
-  Title,
-} from '@mantine/core';
+import { FocusTrap, List, Modal, Paper, Stack, Text, ThemeIcon, Title } from '@mantine/core';
 import { SignUp, useAuth, useUser } from '@clerk/clerk-react';
 import { IconCheck } from '@tabler/icons-react';
 import { AnalyticsEvents, trackEvent } from '../lib/analytics';
@@ -60,7 +50,6 @@ type PaywallModalProps = {
   opened: boolean;
   reason: PaywallReason;
   freeCreditTotal: number | null;
-  creditsRemaining: number | null;
   onClose: () => void;
   onSubscriptionChange: () => void;
 };
@@ -69,11 +58,10 @@ const PaywallModal = ({
   opened,
   reason,
   freeCreditTotal,
-  creditsRemaining,
   onClose,
   onSubscriptionChange,
 }: PaywallModalProps) => {
-  const { isSignedIn, isLoaded } = useUser();
+  const { isSignedIn } = useUser();
   const { has } = useAuth();
   const wasSignedOutRef = useRef(false);
 
@@ -84,7 +72,6 @@ const PaywallModal = ({
       wasSignedOutRef.current = false;
       return;
     }
-    if (!isLoaded) return;
     if (!isSignedIn) {
       wasSignedOutRef.current = true;
       return;
@@ -93,7 +80,7 @@ const PaywallModal = ({
       trackEvent(AnalyticsEvents.PaywallSignUpAction, { reason });
       wasSignedOutRef.current = false;
     }
-  }, [opened, isLoaded, isSignedIn, reason]);
+  }, [opened, isSignedIn, reason]);
 
   useEffect(() => {
     if (!opened) return;
@@ -101,18 +88,12 @@ const PaywallModal = ({
   }, [opened, isSignedIn, hasProPlan, onSubscriptionChange]);
 
   useEffect(() => {
-    if (!opened) return;
-    if (hasProPlan) {
-      onClose();
-    }
+    if (opened && hasProPlan) onClose();
   }, [opened, hasProPlan, onClose]);
 
+  if (hasProPlan) return null;
+
   const extraFreeRuns = freeCreditTotal !== null ? extraFreeRunsAfterSignup(freeCreditTotal) : 3;
-  const showContinueFree = reason === 'signUp' || reason === 'export';
-  const signedInFreeRunsLine =
-    creditsRemaining === null
-      ? 'Your free runs are ready.'
-      : `You have ${creditsRemaining} free run${creditsRemaining === 1 ? '' : 's'} left.`;
 
   const signedInTitle =
     reason === 'savedLimit'
@@ -121,7 +102,7 @@ const PaywallModal = ({
         ? 'Upgrade to customize cover letters'
         : reason === 'gaps'
           ? 'Upgrade to unlock missing requirements'
-          : reason === 'upgrade' || reason === 'export' || reason === 'signUp'
+          : reason === 'upgrade'
             ? 'Upgrade to Pro'
             : 'Upgrade to keep tailoring';
   const signedInHeading =
@@ -133,11 +114,9 @@ const PaywallModal = ({
           ? 'See exactly what the job asks for that you\u2019re missing'
           : reason === 'upgrade'
             ? 'Never send an untailored resume again'
-            : reason === 'export'
-              ? 'Export is unlocked'
-              : reason === 'signUp'
-                ? 'You\u2019re signed in'
-                : 'You\u2019re out of credits';
+            : reason === 'credits'
+              ? 'You\u2019re out of credits'
+              : 'You\u2019re signed in';
   const signedInDescription =
     reason === 'savedLimit'
       ? 'Go Pro to save up to 10 resumes and keep every application in one place.'
@@ -147,11 +126,7 @@ const PaywallModal = ({
           ? 'Pro shows the full requirements list, not just the first gap, plus a ready-to-edit bullet for each.'
           : reason === 'upgrade'
             ? 'Tailor every application, fill every gap, and keep your full history.'
-            : reason === 'export'
-              ? 'You can now export as DOCX or PDF. Go Pro for unlimited tailoring, missing requirements, and cover letter controls.'
-              : reason === 'signUp'
-                ? `${signedInFreeRunsLine} Go Pro for unlimited tailoring, missing requirements, and cover letter controls.`
-                : 'Go Pro to keep tailoring without interruption.';
+            : 'Go Pro to keep tailoring without interruption.';
   const signedOutHeading =
     reason === 'savedLimit'
       ? 'Save more resumes with Pro'
@@ -222,11 +197,6 @@ const PaywallModal = ({
             onCheckoutOpen={onClose}
             onSubscriptionComplete={handleSubscriptionComplete}
           />
-          {showContinueFree && (
-            <Button variant="subtle" color="gray" size="md" fullWidth onClick={onClose}>
-              Continue with free account
-            </Button>
-          )}
         </Stack>
       ) : (
         <Stack gap="md" align="center">
