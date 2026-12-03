@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, Box, Container, Grid, useMantineTheme } from '@mantine/core';
 import { useMediaQuery } from '@mantine/hooks';
-import { useAuth, useUser } from '@clerk/clerk-react';
+import { useAuth, useClerk } from '@clerk/clerk-react';
 import { useSubscription } from '@clerk/clerk-react/experimental';
 import { IconAlertCircle } from '@tabler/icons-react';
 import AppHeader from './components/AppHeader';
@@ -21,6 +21,7 @@ import { useCoverLetter } from './hooks/useCoverLetter';
 import { useResumeDocument } from './hooks/useResumeDocument';
 import { usePaywall } from './hooks/usePaywall';
 import { AnalyticsEvents, trackEvent } from './lib/analytics';
+import { getSignUpEventParams, signUpStorageKey } from './lib/conversionTracking';
 import { ApiError, claimTailorRun, getTailorRun, patchTailorRunDecisions } from './lib/api';
 import { registerTokenGetter } from './lib/authToken';
 import { isProPlan as checkIsProPlan } from './lib/constants';
@@ -37,7 +38,6 @@ import type { AddedBullet, ChangeDecision, PaywallReason } from './lib/types';
 
 const HAS_USED_TOOL_STORAGE_KEY = 'delta-resume:has-used-tool';
 const SIGNUP_BANNER_DISMISS_KEY = 'deltaResume.signupBannerDismissed';
-const SIGNUP_EVENT_TRACKED_KEY = 'delta-resume:signup-event-tracked';
 const TOOL_PATH = '/app';
 const APPLICATIONS_PATH = '/applications';
 
@@ -114,8 +114,8 @@ const getNextMonthlyResetAt = (periodStart: Date, now: Date = new Date()): Date 
 };
 
 const App = () => {
-  const { isSignedIn, isLoaded, getToken } = useAuth();
-  const { user } = useUser();
+  const { isSignedIn, isLoaded, getToken, userId } = useAuth();
+  const clerk = useClerk();
   const { data: subscription } = useSubscription({
     for: 'user',
     enabled: isSignedIn === true,
@@ -282,26 +282,37 @@ const App = () => {
   }, [isLoaded, isSignedIn, loadCredits, loadSavedResumes, loadRuns]);
 
   useEffect(() => {
-    if (!isLoaded || !isSignedIn || !user) return;
+    if (!isLoaded || !clerk.loaded) return;
 
-    try {
-      const tracked = localStorage.getItem(SIGNUP_EVENT_TRACKED_KEY);
-      if (tracked) return;
+    const tryTrackSignUp = (userId: string | undefined, signUp: (typeof clerk.client)['signUp']) => {
+      if (!userId) return;
+      const params = getSignUpEventParams(userId, {
+        createdUserId: signUp.createdUserId,
+        status: signUp.status,
+        strategy: signUp.verifications.externalAccount.strategy,
+        emailAddress: signUp.emailAddress,
+      });
+      if (!params) return;
 
-      const createdAt = user.createdAt;
-      if (!createdAt) return;
-
-      const accountAgeMs = Date.now() - createdAt.getTime();
-      const isNewAccount = accountAgeMs < 30000;
-
-      if (isNewAccount) {
-        trackEvent('sign_up', { method: 'clerk' });
-        localStorage.setItem(SIGNUP_EVENT_TRACKED_KEY, 'true');
+      const key = signUpStorageKey(userId);
+      try {
+        if (localStorage.getItem(key) === '1') return;
+      } catch {
+        return;
       }
-    } catch {
-      return;
-    }
-  }, [isLoaded, isSignedIn, user]);
+      if (!trackEvent('sign_up', params)) return;
+      try {
+        localStorage.setItem(key, '1');
+      } catch {
+        return;
+      }
+    };
+
+    tryTrackSignUp(userId ?? undefined, clerk.client.signUp);
+    return clerk.addListener(({ user: nextUser, client }) => {
+      tryTrackSignUp(nextUser?.id, client.signUp);
+    });
+  }, [isLoaded, clerk, userId]);
 
   useEffect(() => {
     if (status !== 'done' || !isStackedLayout) return;

@@ -1,3 +1,5 @@
+import type { PurchaseEventParams } from './conversionTracking';
+
 type GtagCommand = 'config' | 'event' | 'js' | 'set';
 
 declare global {
@@ -8,6 +10,7 @@ declare global {
 }
 
 export type AnalyticsEventParams = Record<string, string | number | boolean>;
+export type { PurchaseEventParams };
 
 export const AnalyticsEvents = {
   UpgradeToProHeader: 'upgrade_to_pro_header',
@@ -137,9 +140,16 @@ export const initAnalytics = (id: string) => {
 export const trackEvent = (
   name: AnalyticsEventName | (string & {}),
   params?: AnalyticsEventParams,
-) => {
-  if (!measurementId) return;
+): boolean => {
+  if (!measurementId) return false;
   window.gtag('event', name, params);
+  return true;
+};
+
+export const trackPurchase = (params: PurchaseEventParams): boolean => {
+  if (!measurementId) return false;
+  window.gtag('event', 'purchase', params);
+  return true;
 };
 
 export const createDebouncedTracker = (name: AnalyticsEventName, waitMs = 1000) => {

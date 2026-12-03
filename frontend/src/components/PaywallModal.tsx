@@ -1,10 +1,10 @@
 import { useEffect, useRef } from 'react';
 import { FocusTrap, List, Modal, Paper, Stack, Text, ThemeIcon, Title } from '@mantine/core';
-import { SignUp, useAuth, useUser } from '@clerk/clerk-react';
-import { usePlans, useSubscription } from '@clerk/clerk-react/experimental';
+import { SignUp, useAuth, useClerk, useUser } from '@clerk/clerk-react';
 import { IconCheck } from '@tabler/icons-react';
-import { AnalyticsEvents, trackEvent } from '../lib/analytics';
+import { AnalyticsEvents, trackEvent, trackPurchase } from '../lib/analytics';
 import { extraFreeRunsAfterSignup } from '../lib/constants';
+import { getPaidProCheckoutPurchase } from '../lib/conversionTracking';
 import type { PaywallReason } from '../lib/types';
 import ProFeatureList from './ProFeatureList';
 import ProPlanShowcase from './ProPlanShowcase';
@@ -64,9 +64,9 @@ const PaywallModal = ({
 }: PaywallModalProps) => {
   const { isSignedIn } = useUser();
   const { has } = useAuth();
+  const clerk = useClerk();
   const wasSignedOutRef = useRef(false);
-  const { data: plans } = usePlans({ for: 'user', pageSize: 20 });
-  const { data: subscription } = useSubscription({ for: 'user', enabled: isSignedIn === true });
+  const paymentSnapshotRef = useRef<Promise<Set<string> | null> | null>(null);
 
   const hasProPlan = has?.({ plan: 'pro' }) ?? false;
 
@@ -103,6 +103,14 @@ const PaywallModal = ({
       onClose();
     }
   }, [opened, isSignedIn, reason, onClose]);
+
+  useEffect(() => {
+    if (!opened || !isSignedIn || !clerk.loaded) return;
+    paymentSnapshotRef.current = clerk.billing
+      .getPaymentAttempts({ pageSize: 20 })
+      .then((result) => new Set(result.data.map((payment) => payment.id)))
+      .catch(() => null);
+  }, [opened, isSignedIn, clerk]);
 
   const extraFreeRuns =
     freeCreditTotal !== null ? extraFreeRunsAfterSignup(freeCreditTotal) : 3;
@@ -176,29 +184,24 @@ const PaywallModal = ({
     'DOCX and PDF export',
   ];
 
-  const handleSubscriptionComplete = (billingPeriod: 'month' | 'annual') => {
-    trackEvent(AnalyticsEvents.SubscriptionComplete, { reason });
+  const trackPaidPurchase = async () => {
+    const knownIds = paymentSnapshotRef.current ? await paymentSnapshotRef.current : null;
+    if (!knownIds) return;
 
-    const proPlan = plans?.find((plan) => plan.slug === 'pro');
-    if (proPlan) {
-      const isAnnual = billingPeriod === 'annual';
-      const amount = isAnnual
-        ? proPlan.annualFee?.amount ?? proPlan.fee.amount * 12
-        : proPlan.fee.amount;
-      const currency = proPlan.fee.currency;
-
-      const latestSubscriptionItem = subscription?.subscriptionItems.find(
-        (item) => item.plan.slug === 'pro',
-      );
-      const transactionId = latestSubscriptionItem?.id;
-
-      trackEvent('purchase', {
-        value: amount / 100,
-        currency: currency,
-        ...(transactionId && { transaction_id: transactionId }),
-      });
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      const result = await clerk.billing.getPaymentAttempts({ pageSize: 20 }).catch(() => null);
+      const purchase = result ? getPaidProCheckoutPurchase(result.data, knownIds) : null;
+      if (purchase) {
+        trackPurchase(purchase);
+        return;
+      }
+      await new Promise((resolve) => window.setTimeout(resolve, 400));
     }
+  };
 
+  const handleSubscriptionComplete = () => {
+    trackEvent(AnalyticsEvents.SubscriptionComplete, { reason });
+    void trackPaidPurchase();
     onSubscriptionChange();
     onClose();
   };
