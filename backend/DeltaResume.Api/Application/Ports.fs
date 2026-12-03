@@ -249,14 +249,35 @@ type PassPurchase =
       PurchasedAt: DateTimeOffset
       AmountMinor: int64
       Currency: string
-      AnalyticsClientId: string option }
+      AnalyticsClientId: string option
+      AnalyticsSessionId: string option }
 
 module PassPurchase =
     let expiresAt (purchase: PassPurchase) = purchase.PurchasedAt.AddDays(30.)
 
+type PassCheckoutQuote =
+    { PriceId: string
+      AmountMinor: int64 }
+
+type PassAnalyticsIds =
+    { ClientId: string option
+      SessionId: string option }
+
+type StripeCheckoutView =
+    | ViewOpen of url: string
+    | ViewPaid of PassPurchase
+    | ViewPendingPayment
+    | ViewGone
+
+type PassCheckoutOps =
+    { Inspect: string -> Task<StripeCheckoutView>
+      Create: Guid -> Task<(string * string) option>
+      Expire: string -> Task<unit> }
+
 type CreditStore =
     abstract member FindActivePass:
-        userId: string * now: DateTimeOffset * cancellationToken: CancellationToken -> Task<string option>
+        userId: string * now: DateTimeOffset * cancellationToken: CancellationToken ->
+            Task<(string * DateTimeOffset) option>
 
     abstract member CountUsage:
         counters: CreditCounter list * cancellationToken: CancellationToken -> Task<int>

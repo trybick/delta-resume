@@ -175,16 +175,15 @@ const buildPassHeaders = async (): Promise<Record<string, string>> => {
 };
 
 export const startPassCheckout = async (
-  attemptId: string,
-  clientId: string | undefined,
+  attribution: { clientId?: string; sessionId?: string },
   signal: AbortSignal,
 ): Promise<{ url: string }> => {
   return fetchPassWithTimeout(
     '/api/pass/checkout',
     {
       method: 'POST',
-      headers: { ...(await buildPassHeaders()), 'Idempotency-Key': attemptId },
-      body: JSON.stringify({ clientId }),
+      headers: await buildPassHeaders(),
+      body: JSON.stringify(attribution),
     },
     signal,
     15_000,

@@ -160,6 +160,7 @@ export type CreditStatus = {
   plan: string;
   isAuthenticated: boolean;
   freeAccountTotal: number;
+  passExpiresAt?: string | null;
 };
 
 export type TailorRunSummary = {

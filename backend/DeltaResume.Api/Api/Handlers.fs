@@ -186,10 +186,14 @@ module Handlers =
                 {| Code = "credits_exhausted"
                    RequiresAuth = not status.IsAuthenticated
                    Message =
-                    if status.IsAuthenticated then
-                        "You've used all your credits. Subscribe to Pro to keep tailoring."
-                    else
-                        $"You've used your free run. Create a free account for {CreditPlan.extraFreeRunsAfterSignup} more." |}
+                    match status.Plan with
+                    | GuestPlan ->
+                        $"You've used your free run. Create a free account for {CreditPlan.extraFreeRunsAfterSignup} more."
+                    | PassPlan ->
+                        "You've used all the runs on your pass. You can buy another after it expires, or subscribe to Pro."
+                    | ProPlan -> "You've used all your Pro credits for this period."
+                    | FreePlan ->
+                        "You've used all your credits. Buy a 30-day pass or subscribe to Pro to keep tailoring." |}
 
     let private tryBindJson<'T> (ctx: HttpContext) =
         task {

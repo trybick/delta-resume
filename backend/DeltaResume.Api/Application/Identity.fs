@@ -25,7 +25,8 @@ type ClerkPublicUser =
 type IdentityOptions =
     { IpHashSalt: string
       TrustForwardedHeaders: bool
-      UnlimitedGuestCredits: bool }
+      UnlimitedGuestCredits: bool
+      AuthorizedParties: string list }
 
 module IdentityOptions =
     let fromEnvironment () : IdentityOptions =
@@ -47,7 +48,8 @@ module IdentityOptions =
           TrustForwardedHeaders =
             if runningLocally then false
             else readBool "TRUST_FORWARDED_HEADERS"
-          UnlimitedGuestCredits = runningLocally }
+          UnlimitedGuestCredits = runningLocally
+          AuthorizedParties = [] }
 
 module Identity =
 
@@ -146,14 +148,30 @@ module Identity =
     let setClerkPublicUser (ctx: HttpContext) (publicUser: ClerkPublicUser) : unit =
         ctx.Items[ClerkPublicUserItemKey] <- publicUser
 
-    let private hasProPlanClaim (user: ClaimsPrincipal) : bool =
-        let planClaim =
-            claimValue user "pla" |> Option.defaultValue ""
+    /// Clerk B2C personal Pro is exactly `u:pro`. Org plans and substrings like
+    /// `user_pro` are not personal Pro. Lifetime grants stay on public metadata.
+    let isPersonalProPlan (planClaim: string) : bool =
+        if String.IsNullOrWhiteSpace planClaim then
+            false
+        else
+            planClaim.Split(',', StringSplitOptions.TrimEntries ||| StringSplitOptions.RemoveEmptyEntries)
+            |> Array.exists (fun value -> value = "u:pro")
 
-        planClaim.Contains "pro"
+    /// Clerk recommends allowing the `azp` claim only when present. Missing `azp`
+    /// is valid; a present value must match a configured origin.
+    let authorizedPartyIsAllowed (azp: string option) (allowed: string list) : bool =
+        match azp |> Option.map (fun value -> value.Trim()) |> Option.filter (fun value -> value.Length > 0) with
+        | None -> true
+        | Some party -> allowed |> List.exists (fun origin -> String.Equals(origin, party, StringComparison.Ordinal))
+
+    let private hasProPlanClaim (user: ClaimsPrincipal) : bool =
+        claimValue user "pla" |> Option.defaultValue "" |> isPersonalProPlan
 
     let private resolveUserPlan (user: ClaimsPrincipal) (isLifetimeFree: bool) : CreditPlan =
         if hasProPlanClaim user || isLifetimeFree then ProPlan else FreePlan
+
+    let tryGetAuthorizedParty (user: ClaimsPrincipal) : string option =
+        if isNull user then None else claimValue user "azp"
 
     /// Whether the session JWT claims a pro plan. Used to decide whether it's
     /// worth looking up the user's real Clerk billing period; lifetime-free grants

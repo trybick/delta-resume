@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { getCredits } from '../lib/api';
 import type { CreditStatus } from '../lib/types';
 
@@ -44,6 +44,36 @@ export const useCredits = (authSessionId: string | null | undefined): UseCredits
       }
     }
   }, [authSessionId]);
+
+  useEffect(() => {
+    const refresh = () => {
+      void loadCredits();
+    };
+    window.addEventListener('focus', refresh);
+    document.addEventListener('visibilitychange', refresh);
+    return () => {
+      window.removeEventListener('focus', refresh);
+      document.removeEventListener('visibilitychange', refresh);
+    };
+  }, [loadCredits]);
+
+  const reloadedExpiryRef = useRef<string | null>(null);
+  useEffect(() => {
+    const expiresAt = load?.credits?.passExpiresAt;
+    if (!expiresAt) return;
+    const remainingMs = Date.parse(expiresAt) - Date.now();
+    if (!Number.isFinite(remainingMs)) return;
+    if (remainingMs <= 0) {
+      if (reloadedExpiryRef.current === expiresAt) return;
+      reloadedExpiryRef.current = expiresAt;
+      void loadCredits();
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      void loadCredits();
+    }, remainingMs + 50);
+    return () => window.clearTimeout(timer);
+  }, [load?.credits?.passExpiresAt, loadCredits]);
 
   const currentLoad = load?.authSessionId === authSessionId ? load : null;
   const credits = currentLoad?.credits ?? null;

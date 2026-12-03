@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Alert, Button, Paper, SegmentedControl, Skeleton, Stack, Text } from '@mantine/core';
-import { getGaClientId } from '../lib/analytics';
+import { getGaAttribution } from '../lib/analytics';
 import { ApiError, getPassOffer, startPassCheckout } from '../lib/api';
 
 type PaidPlanOptionsProps = {
@@ -22,7 +22,6 @@ const PassCheckout = ({
   const [isStarting, setIsStarting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const checkoutRef = useRef<AbortController | null>(null);
-  const attemptRef = useRef<{ id: string; clientId: string | undefined } | null>(null);
 
   useEffect(() => {
     const handlePageShow = (event: PageTransitionEvent) => {
@@ -48,13 +47,9 @@ const PassCheckout = ({
     setError(null);
     let redirected = false;
     try {
-      const attempt = attemptRef.current ?? {
-        id: window.crypto.randomUUID(),
-        clientId: await getGaClientId(),
-      };
+      const attribution = await getGaAttribution();
       if (controller.signal.aborted) return;
-      attemptRef.current = attempt;
-      const { url } = await startPassCheckout(attempt.id, attempt.clientId, controller.signal);
+      const { url } = await startPassCheckout(attribution, controller.signal);
       if (controller.signal.aborted) return;
       window.location.assign(url);
       redirected = true;
@@ -91,7 +86,8 @@ const PassCheckout = ({
         </div>
         <Text size="sm">100 tailor runs to use within 30 days.</Text>
         <Text size="sm" c="dimmed">
-          One-time payment. No renewal.
+          One-time payment. No renewal. If you subscribe to Pro while a pass is active, Pro credits
+          are used first; the pass keeps its 30-day window and remaining runs.
         </Text>
         {error && (
           <Alert color="orange" role="alert">

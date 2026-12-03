@@ -144,7 +144,12 @@ export const trackEvent = (
   return true;
 };
 
-export const getGaClientId = (): Promise<string | undefined> => {
+export type GaAttribution = {
+  clientId?: string;
+  sessionId?: string;
+};
+
+const readGtagField = (field: 'client_id' | 'session_id'): Promise<string | undefined> => {
   const id = measurementId;
   if (!id || typeof window.gtag !== 'function') return Promise.resolve(undefined);
 
@@ -152,15 +157,23 @@ export const getGaClientId = (): Promise<string | undefined> => {
     const timer = window.setTimeout(() => resolve(undefined), 350);
     const finish = (value: unknown) => {
       window.clearTimeout(timer);
-      // GA4's web client ID consists of two numeric components.
-      resolve(typeof value === 'string' && /^\d{1,20}\.\d{1,20}$/.test(value) ? value : undefined);
+      const pattern = field === 'client_id' ? /^\d{1,20}\.\d{1,20}$/ : /^\d{1,20}$/;
+      resolve(typeof value === 'string' && pattern.test(value) ? value : undefined);
     };
     try {
-      window.gtag('get', id, 'client_id', finish);
+      window.gtag('get', id, field, finish);
     } catch {
       finish(undefined);
     }
   });
+};
+
+export const getGaAttribution = async (): Promise<GaAttribution> => {
+  const [clientId, sessionId] = await Promise.all([
+    readGtagField('client_id'),
+    readGtagField('session_id'),
+  ]);
+  return { clientId, sessionId };
 };
 
 export const createDebouncedTracker = (name: AnalyticsEventName, waitMs = 1000) => {
