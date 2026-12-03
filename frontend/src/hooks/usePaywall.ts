@@ -6,6 +6,7 @@ const PENDING_PAYWALL_KEY = 'deltaResume.pendingPaywallReason';
 const PAYWALL_REASONS: PaywallReason[] = [
   'credits',
   'savedLimit',
+  'history',
   'upgrade',
   'coverLetter',
   'gaps',

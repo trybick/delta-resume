@@ -155,9 +155,13 @@ const TailorForm = ({
         )}
         {outOfCredits && (
           <Text size="xs" c="dimmed" ta="center">
-            {credits?.isAuthenticated
-              ? 'You are out of credits. Subscribe to Pro to keep tailoring.'
-              : `Create a free account for ${extraFreeRunsAfterSignup(credits?.freeAccountTotal ?? 4)} more.`}
+            {credits?.plan === 'pass'
+              ? 'You’ve used all the runs on your active pass.'
+              : credits?.plan === 'pro'
+                ? 'You’ve used all your Pro credits for this period.'
+                : credits?.isAuthenticated
+                  ? 'You are out of credits. See plans to keep tailoring.'
+                  : `Create a free account for ${extraFreeRunsAfterSignup(credits?.freeAccountTotal ?? 4)} more.`}
           </Text>
         )}
         {credits !== null &&
@@ -165,7 +169,9 @@ const TailorForm = ({
           !outOfCredits &&
           !inputsUnchangedSinceLastRun && (
             <Text size="xs" c="dimmed" ta="center">
-              {`Uses 1 credit · ${credits.remaining} remaining`}
+              {credits.plan === 'pass'
+                ? `Uses 1 pass run · ${credits.remaining} remaining`
+                : `Uses 1 credit · ${credits.remaining} remaining`}
             </Text>
           )}
       </Stack>

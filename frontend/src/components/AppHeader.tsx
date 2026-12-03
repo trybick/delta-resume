@@ -26,6 +26,7 @@ type AppHeaderProps = {
   outOfCredits: boolean;
   lowCredits: boolean;
   isProPlan: boolean;
+  isPassPlan: boolean;
   planLoaded: boolean;
   isLoadingCredits: boolean;
   creditsError: boolean;
@@ -55,6 +56,7 @@ const AppHeader = ({
   outOfCredits,
   lowCredits,
   isProPlan,
+  isPassPlan,
   planLoaded,
   isLoadingCredits,
   creditsError,
@@ -108,7 +110,14 @@ const AppHeader = ({
   };
 
   const mobileUpgradeLabel =
-    creditsRemaining === null ? 'Get Pro' : `${creditsRemaining} left · Get Pro`;
+    isPassPlan && creditsLabel
+      ? creditsLabel
+      : creditsRemaining === null
+        ? 'Plans'
+        : `${creditsRemaining} left · Plans`;
+  const creditsTooltip = isPassPlan
+    ? 'One tailor uses one run from your 30-day pass.'
+    : `${creditsLabel} remaining. One credit is used when tailoring starts.`;
 
   const proCreditsLabel =
     creditsRemaining === null
@@ -202,7 +211,7 @@ const AppHeader = ({
           </SignedIn>
           {planLoaded && isProPlan && proCreditsBadge(proCreditsLabel, false)}
           {showCreditsBadge && creditsLabel && (
-            <Tooltip label={`${creditsLabel} remaining. One credit is used when tailoring starts.`}>
+            <Tooltip label={creditsTooltip}>
               <Badge
                 size="lg"
                 variant="light"
@@ -297,13 +306,14 @@ const AppHeader = ({
               variant="gradient"
               gradient={{ ...proAccent.gradient, deg: 45 }}
               styles={{ label: { whiteSpace: 'nowrap' } }}
+              aria-label={isPassPlan ? `${creditsLabel} on your pass. See Pro plan.` : undefined}
               onClick={handleUpgradeClick}
             >
               {mobileUpgradeLabel}
             </Button>
           )}
           {showCreditsBadge && planLoaded && !isProPlan && !showUpgradeCta && creditsLabel && (
-            <Tooltip label={`${creditsLabel} remaining. One credit is used when tailoring starts.`}>
+            <Tooltip label={creditsTooltip}>
               <Badge
                 size="lg"
                 variant="light"

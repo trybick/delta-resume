@@ -8,7 +8,196 @@ open Npgsql
 open DeltaResume.Application
 open DeltaResume.Domain
 
+[<CLIMutable>]
+type private PassPurchaseRow =
+    { SessionId: string
+      UserId: string
+      PurchasedAt: DateTimeOffset
+      AmountMinor: int64
+      Currency: string
+      AnalyticsClientId: string
+      AnalyticsSentAt: Nullable<DateTimeOffset> }
+
+type PassCheckoutResult =
+    | CheckoutReady of url: string
+    | CheckoutBlocked
+    | CheckoutPending
+    | CheckoutUnavailable
+
+type PostgresPassStore(connectionString: string) =
+
+    let columns =
+        """session_id AS "SessionId", user_id AS "UserId", purchased_at AS "PurchasedAt",
+           amount_minor AS "AmountMinor", currency AS "Currency",
+           analytics_client_id AS "AnalyticsClientId", analytics_sent_at AS "AnalyticsSentAt" """
+
+    let toPurchase (row: PassPurchaseRow) : PassPurchase =
+        { SessionId = row.SessionId
+          UserId = row.UserId
+          PurchasedAt = row.PurchasedAt
+          AmountMinor = row.AmountMinor
+          Currency = row.Currency
+          AnalyticsClientId = Option.ofObj row.AnalyticsClientId }
+
+    member _.FindActive(userId: string, now: DateTimeOffset, ct: CancellationToken) =
+        task {
+            use connection = new NpgsqlConnection(connectionString)
+            let! sessionId =
+                connection.QuerySingleOrDefaultAsync<string>(
+                    CommandDefinition(
+                        """
+                        SELECT session_id FROM pass_purchases
+                        WHERE user_id = @UserId AND purchased_at <= @Now AND expires_at > @Now
+                        ORDER BY expires_at, session_id LIMIT 1
+                        """,
+                        {| UserId = userId; Now = now |},
+                        cancellationToken = ct
+                    )
+                )
+            return Option.ofObj sessionId
+        }
+
+    member _.Grant(purchase: PassPurchase, ct: CancellationToken) =
+        task {
+            use connection = new NpgsqlConnection(connectionString)
+            let! inserted =
+                connection.ExecuteAsync(
+                    CommandDefinition(
+                        """
+                        INSERT INTO pass_purchases
+                            (session_id, user_id, purchased_at, expires_at, amount_minor, currency, analytics_client_id)
+                        SELECT @SessionId, @UserId, @PurchasedAt, @ExpiresAt, @AmountMinor, @Currency, @ClientId
+                        WHERE EXISTS (
+                            SELECT 1 FROM pass_checkouts WHERE user_id = @UserId AND session_id = @SessionId
+                        )
+                        ON CONFLICT (session_id) DO NOTHING
+                        """,
+                        {| SessionId = purchase.SessionId
+                           UserId = purchase.UserId
+                           PurchasedAt = purchase.PurchasedAt
+                           ExpiresAt = PassPurchase.expiresAt purchase
+                           AmountMinor = purchase.AmountMinor
+                           Currency = purchase.Currency
+                           ClientId = purchase.AnalyticsClientId |> Option.toObj |},
+                        cancellationToken = ct
+                    )
+                )
+            if inserted = 1 then
+                return true
+            else
+                return!
+                    connection.ExecuteScalarAsync<bool>(
+                        CommandDefinition(
+                            "SELECT EXISTS (SELECT 1 FROM pass_purchases WHERE session_id = @SessionId AND user_id = @UserId)",
+                            {| SessionId = purchase.SessionId; UserId = purchase.UserId |},
+                            cancellationToken = ct
+                        )
+                    )
+        }
+
+    member _.FindPurchase(sessionId: string, userId: string, ct: CancellationToken) =
+        task {
+            use connection = new NpgsqlConnection(connectionString)
+            let! row =
+                connection.QuerySingleOrDefaultAsync<PassPurchaseRow>(
+                    CommandDefinition(
+                        $"SELECT {columns} FROM pass_purchases WHERE session_id = @SessionId AND user_id = @UserId",
+                        {| SessionId = sessionId; UserId = userId |},
+                        cancellationToken = ct
+                    )
+                )
+            return if isNull (box row) then None else Some(toPurchase row)
+        }
+
+    member _.OpenCheckout
+        (userId: string, start: string option -> Task<PassCheckoutResult * string option>, ct: CancellationToken) =
+        task {
+            use connection = new NpgsqlConnection(connectionString)
+            do! connection.OpenAsync(ct)
+            use! transaction = connection.BeginTransactionAsync(ct)
+            let args = {| UserId = userId |}
+            let command sql = CommandDefinition(sql, args, transaction, cancellationToken = ct)
+            let! _ =
+                connection.ExecuteAsync(command "SELECT pg_advisory_xact_lock(hashtextextended('pass-checkout:' || @UserId, 0))")
+
+            let! active =
+                connection.ExecuteScalarAsync<bool>(
+                    command """
+                    SELECT EXISTS (SELECT 1 FROM pass_purchases WHERE user_id = @UserId
+                                   AND purchased_at <= clock_timestamp() AND expires_at > clock_timestamp())
+                    """
+                )
+
+            if active then
+                return CheckoutBlocked
+            else
+                let! pending =
+                    connection.QuerySingleOrDefaultAsync<string>(
+                        command """
+                        SELECT c.session_id FROM pass_checkouts c
+                        WHERE c.user_id = @UserId
+                        AND NOT EXISTS (SELECT 1 FROM pass_purchases p WHERE p.session_id = c.session_id)
+                        """
+                    )
+
+                let! result, replacement = start (Option.ofObj pending)
+
+                match replacement with
+                | Some sessionId ->
+                    let! _ =
+                        connection.ExecuteAsync(
+                            CommandDefinition(
+                                """
+                                INSERT INTO pass_checkouts (user_id, session_id) VALUES (@UserId, @SessionId)
+                                ON CONFLICT (user_id) DO UPDATE SET session_id = EXCLUDED.session_id
+                                """,
+                                {| UserId = userId; SessionId = sessionId |},
+                                transaction,
+                                cancellationToken = ct
+                            )
+                        )
+                    ()
+                | None -> ()
+
+                do! transaction.CommitAsync(ct)
+                return result
+        }
+
+    member _.DeliverPurchase(sessionId: string, send: PassPurchase -> Task<unit>, ct: CancellationToken) =
+        task {
+            use connection = new NpgsqlConnection(connectionString)
+            do! connection.OpenAsync(ct)
+            use! transaction = connection.BeginTransactionAsync(ct)
+            let args = {| SessionId = sessionId |}
+            let! row =
+                connection.QuerySingleAsync<PassPurchaseRow>(
+                    CommandDefinition(
+                        $"SELECT {columns} FROM pass_purchases WHERE session_id = @SessionId FOR UPDATE",
+                        args,
+                        transaction,
+                        cancellationToken = ct
+                    )
+                )
+
+            if not row.AnalyticsSentAt.HasValue then
+                do! send (toPurchase row)
+                let! _ =
+                    connection.ExecuteAsync(
+                        CommandDefinition(
+                            "UPDATE pass_purchases SET analytics_sent_at = now() WHERE session_id = @SessionId",
+                            args,
+                            transaction,
+                            cancellationToken = ct
+                        )
+                    )
+                ()
+
+            do! transaction.CommitAsync(ct)
+        }
+
 type PostgresCreditStore(connectionString: string) =
+
+    let passes = PostgresPassStore(connectionString)
 
     let lockKey (counter: CreditCounter) : string =
         match counter with
@@ -50,6 +239,9 @@ type PostgresCreditStore(connectionString: string) =
 
     interface CreditStore with
 
+        member _.FindActivePass(userId, now, cancellationToken) =
+            passes.FindActive(userId, now, cancellationToken)
+
         member _.CountUsage(counters: CreditCounter list, cancellationToken: CancellationToken) : Task<int> =
             task {
                 use connection = new NpgsqlConnection(connectionString)
@@ -80,8 +272,25 @@ type PostgresCreditStore(connectionString: string) =
                     ()
 
                 let! used = maxUsage connection transaction counters cancellationToken
+                let! validPeriod =
+                    match charge.Period with
+                    | PassPeriod sessionId ->
+                        connection.ExecuteScalarAsync<bool>(
+                            CommandDefinition(
+                                """
+                                SELECT EXISTS (
+                                    SELECT 1 FROM pass_purchases WHERE session_id = @SessionId AND user_id = @UserId
+                                    AND purchased_at <= clock_timestamp() AND expires_at > clock_timestamp()
+                                )
+                                """,
+                                {| SessionId = sessionId; UserId = charge.UserId |> Option.toObj |},
+                                transaction,
+                                cancellationToken = cancellationToken
+                            )
+                        )
+                    | _ -> Task.FromResult(true)
 
-                if used >= creditLimit then
+                if not validPeriod || used >= creditLimit then
                     do! transaction.RollbackAsync(cancellationToken)
                     return SpendExhausted
                 else
