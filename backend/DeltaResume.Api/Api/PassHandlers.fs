@@ -59,13 +59,16 @@ module PassHandlers =
                     return! unavailable next ctx
             }
 
-    let private parseAnalytics (ctx: HttpContext) =
+    let private quoteConflict =
+        error StatusCodes.Status409Conflict "price_changed" "The pass price changed. Refresh and try again."
+
+    let private parseCheckoutBody (ctx: HttpContext) =
         task {
             let bodyDetection = ctx.Features.Get<IHttpRequestBodyDetectionFeature>()
 
             if ctx.Request.ContentLength = Nullable 0L
                || (not (isNull bodyDetection) && not bodyDetection.CanHaveBody) then
-                return Ok { ClientId = None; SessionId = None }
+                return Ok({ ClientId = None; SessionId = None }, None)
             else
                 try
                     use! body = JsonDocument.ParseAsync(ctx.Request.Body, cancellationToken = ctx.RequestAborted)
@@ -73,18 +76,47 @@ module PassHandlers =
                     if body.RootElement.ValueKind <> JsonValueKind.Object then
                         return Error()
                     else
-                        let read (name: string) parse =
+                        let readString (name: string) parse =
                             match body.RootElement.TryGetProperty name with
                             | true, id when id.ValueKind = JsonValueKind.String -> parse (id.GetString())
                             | _ -> None
 
-                        return
-                            Ok
-                                { ClientId = read "clientId" StripePass.analyticsClientId
-                                  SessionId = read "sessionId" StripePass.analyticsSessionId }
+                        let value =
+                            match body.RootElement.TryGetProperty "value" with
+                            | true, field when field.ValueKind = JsonValueKind.Number ->
+                                match field.TryGetDecimal() with
+                                | true, amount when amount > 0M -> Some amount
+                                | _ -> None
+                            | _ -> None
+
+                        let currency =
+                            match body.RootElement.TryGetProperty "currency" with
+                            | true, field when field.ValueKind = JsonValueKind.String ->
+                                let text = field.GetString()
+                                if String.IsNullOrWhiteSpace text then None else Some text
+                            | _ -> None
+
+                        if value.IsSome <> currency.IsSome then
+                            return Error()
+                        else
+                            let quoted =
+                                match value, currency with
+                                | Some amount, Some code -> Some(amount, code)
+                                | _ -> None
+
+                            return
+                                Ok(
+                                    { ClientId = readString "clientId" StripePass.analyticsClientId
+                                      SessionId = readString "sessionId" StripePass.analyticsSessionId },
+                                    quoted
+                                )
                 with :? JsonException ->
                     return Error()
         }
+
+    let private quotedOfferMatches amount currency (value: decimal) clientCurrency =
+        String.Equals(clientCurrency, currency, StringComparison.OrdinalIgnoreCase)
+        && Decimal.Round(value * 100M, 0, MidpointRounding.AwayFromZero) = decimal amount
 
     let private tryDeliverAnalytics (store: PostgresPassStore) (analytics: PassAnalyticsClient) sessionId ct =
         task {
@@ -127,27 +159,39 @@ module PassHandlers =
                     let stripe = ctx.RequestServices.GetRequiredService<StripePassClient>()
                     let analytics = ctx.RequestServices.GetRequiredService<PassAnalyticsClient>()
                     try
-                        match! parseAnalytics ctx with
+                        match! parseCheckoutBody ctx with
                         | Error _ -> return! invalidRequest next ctx
-                        | Ok attribution ->
+                        | Ok(attribution, clientQuote) ->
                             use timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30.))
                             let ct = timeout.Token
+                            let ops =
+                                { Inspect = fun sessionId -> stripe.InspectCheckout(sessionId, ct)
+                                  Create =
+                                    fun (attemptId, storedQuote, storedAnalytics) ->
+                                        stripe.CreateCheckout(userId, storedQuote, storedAnalytics, attemptId, ct)
+                                  Expire = fun sessionId -> stripe.ExpireCheckout(sessionId, ct) }
 
                             match! stripe.GetOffer(ct) with
                             | None when plan = ProPlan -> return! conflict next ctx
-                            | None -> return! notFound next ctx
-                            | Some(amount, _) ->
-                                let quote = { PriceId = stripe.PriceId; AmountMinor = amount }
-                                let ops =
-                                    { Inspect = fun sessionId -> stripe.InspectCheckout(sessionId, ct)
-                                      Create = fun attemptId -> stripe.CreateCheckout(userId, attribution, attemptId, ct)
-                                      Expire = fun sessionId -> stripe.ExpireCheckout(sessionId, ct) }
-
-                                match! store.OpenCheckout(userId, (plan = ProPlan), quote, attribution, ops, ct) with
-                                | CheckoutReady url -> return! json {| Url = url |} next ctx
+                            | None ->
+                                match! store.OpenCheckout(userId, (plan = ProPlan), None, attribution, ops, ct) with
+                                | CheckoutReady _ -> return! notFound next ctx
                                 | CheckoutBlocked -> return! conflict next ctx
                                 | CheckoutPending -> return! pending next ctx
                                 | CheckoutUnavailable -> return! notFound next ctx
+                            | Some(amount, currency) ->
+                                match clientQuote with
+                                | None -> return! invalidRequest next ctx
+                                | Some(value, clientCurrency) when not (quotedOfferMatches amount currency value clientCurrency) ->
+                                    return! quoteConflict next ctx
+                                | Some _ ->
+                                    let quote = { PriceId = stripe.PriceId; AmountMinor = amount }
+
+                                    match! store.OpenCheckout(userId, (plan = ProPlan), Some quote, attribution, ops, ct) with
+                                    | CheckoutReady url -> return! json {| Url = url |} next ctx
+                                    | CheckoutBlocked -> return! conflict next ctx
+                                    | CheckoutPending -> return! pending next ctx
+                                    | CheckoutUnavailable -> return! notFound next ctx
                     with ex when not ctx.RequestAborted.IsCancellationRequested && not (ex :? BadHttpRequestException) ->
                         logError ctx "Failed to create a Stripe pass checkout" ex
                         return! unavailable next ctx

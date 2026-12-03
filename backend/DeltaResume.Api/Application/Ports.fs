@@ -269,9 +269,14 @@ type StripeCheckoutView =
     | ViewPendingPayment
     | ViewGone
 
+type PassCreateResult =
+    | Created of sessionId: string * url: string
+    | RetryLater
+    | Abandoned
+
 type PassCheckoutOps =
     { Inspect: string -> Task<StripeCheckoutView>
-      Create: Guid -> Task<(string * string) option>
+      Create: Guid * PassCheckoutQuote * PassAnalyticsIds -> Task<PassCreateResult>
       Expire: string -> Task<unit> }
 
 type CreditStore =

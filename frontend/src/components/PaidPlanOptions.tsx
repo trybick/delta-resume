@@ -10,13 +10,18 @@ type PaidPlanOptionsProps = {
 };
 
 type OfferState =
-  { kind: 'loading' | 'unavailable' | 'error' } | { kind: 'available'; price: string };
+  | { kind: 'loading' | 'unavailable' | 'error' }
+  | { kind: 'available'; price: string; value: number; currency: string };
 
 const PassCheckout = ({
   price,
+  value,
+  currency,
   onCreditsChange,
 }: {
   price: string;
+  value: number;
+  currency: string;
   onCreditsChange: () => void;
 }) => {
   const [isStarting, setIsStarting] = useState(false);
@@ -49,7 +54,7 @@ const PassCheckout = ({
     try {
       const attribution = await getGaAttribution();
       if (controller.signal.aborted) return;
-      const { url } = await startPassCheckout(attribution, controller.signal);
+      const { url } = await startPassCheckout({ ...attribution, value, currency }, controller.signal);
       if (controller.signal.aborted) return;
       window.location.assign(url);
       redirected = true;
@@ -125,7 +130,7 @@ const AvailablePaidPlans = ({
           style: 'currency',
           currency: offer.currency,
         }).format(offer.value);
-        setOffer({ kind: 'available', price });
+        setOffer({ kind: 'available', price, value: offer.value, currency: offer.currency });
       })
       .catch(() => {
         if (!controller.signal.aborted) setOffer({ kind: 'error' });
@@ -169,7 +174,12 @@ const AvailablePaidPlans = ({
         />
       )}
       {offer.kind === 'available' && selected === 'pass' ? (
-        <PassCheckout price={offer.price} onCreditsChange={onCreditsChange} />
+        <PassCheckout
+          price={offer.price}
+          value={offer.value}
+          currency={offer.currency}
+          onCreditsChange={onCreditsChange}
+        />
       ) : (
         (offer.kind !== 'loading' || selected === 'pro') && children
       )}

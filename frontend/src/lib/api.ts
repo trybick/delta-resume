@@ -175,7 +175,7 @@ const buildPassHeaders = async (): Promise<Record<string, string>> => {
 };
 
 export const startPassCheckout = async (
-  attribution: { clientId?: string; sessionId?: string },
+  body: { clientId?: string; sessionId?: string; value: number; currency: string },
   signal: AbortSignal,
 ): Promise<{ url: string }> => {
   return fetchPassWithTimeout(
@@ -183,7 +183,7 @@ export const startPassCheckout = async (
     {
       method: 'POST',
       headers: await buildPassHeaders(),
-      body: JSON.stringify(attribution),
+      body: JSON.stringify(body),
     },
     signal,
     15_000,
