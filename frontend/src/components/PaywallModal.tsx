@@ -60,6 +60,7 @@ type PaywallModalProps = {
   opened: boolean;
   reason: PaywallReason;
   freeCreditTotal: number | null;
+  creditsRemaining: number | null;
   onClose: () => void;
   onSubscriptionChange: () => void;
 };
@@ -68,10 +69,11 @@ const PaywallModal = ({
   opened,
   reason,
   freeCreditTotal,
+  creditsRemaining,
   onClose,
   onSubscriptionChange,
 }: PaywallModalProps) => {
-  const { isSignedIn } = useUser();
+  const { isSignedIn, isLoaded } = useUser();
   const { has } = useAuth();
   const wasSignedOutRef = useRef(false);
 
@@ -82,6 +84,7 @@ const PaywallModal = ({
       wasSignedOutRef.current = false;
       return;
     }
+    if (!isLoaded) return;
     if (!isSignedIn) {
       wasSignedOutRef.current = true;
       return;
@@ -90,7 +93,7 @@ const PaywallModal = ({
       trackEvent(AnalyticsEvents.PaywallSignUpAction, { reason });
       wasSignedOutRef.current = false;
     }
-  }, [opened, isSignedIn, reason]);
+  }, [opened, isLoaded, isSignedIn, reason]);
 
   useEffect(() => {
     if (!opened) return;
@@ -106,6 +109,10 @@ const PaywallModal = ({
 
   const extraFreeRuns = freeCreditTotal !== null ? extraFreeRunsAfterSignup(freeCreditTotal) : 3;
   const showContinueFree = reason === 'signUp' || reason === 'export';
+  const signedInFreeRunsLine =
+    creditsRemaining === null
+      ? 'Your free runs are ready.'
+      : `You have ${creditsRemaining} free run${creditsRemaining === 1 ? '' : 's'} left.`;
 
   const signedInTitle =
     reason === 'savedLimit'
@@ -114,13 +121,9 @@ const PaywallModal = ({
         ? 'Upgrade to customize cover letters'
         : reason === 'gaps'
           ? 'Upgrade to unlock missing requirements'
-          : reason === 'upgrade'
+          : reason === 'upgrade' || reason === 'export' || reason === 'signUp'
             ? 'Upgrade to Pro'
-            : reason === 'export'
-              ? 'Export is unlocked'
-              : reason === 'signUp'
-                ? 'Your account is ready'
-                : 'Upgrade to keep tailoring';
+            : 'Upgrade to keep tailoring';
   const signedInHeading =
     reason === 'savedLimit'
       ? 'You\u2019ve reached your saved resume limit'
@@ -133,7 +136,7 @@ const PaywallModal = ({
             : reason === 'export'
               ? 'Export is unlocked'
               : reason === 'signUp'
-                ? 'Your free account is ready'
+                ? 'You\u2019re signed in'
                 : 'You\u2019re out of credits';
   const signedInDescription =
     reason === 'savedLimit'
@@ -145,9 +148,9 @@ const PaywallModal = ({
           : reason === 'upgrade'
             ? 'Tailor every application, fill every gap, and keep your full history.'
             : reason === 'export'
-              ? 'You can export this resume as DOCX or PDF. Go Pro for unlimited tailoring, missing requirements, and cover letter controls.'
+              ? 'You can now export as DOCX or PDF. Go Pro for unlimited tailoring, missing requirements, and cover letter controls.'
               : reason === 'signUp'
-                ? `You have ${extraFreeRuns} more free runs. Go Pro for unlimited tailoring, missing requirements, and cover letter controls.`
+                ? `${signedInFreeRunsLine} Go Pro for unlimited tailoring, missing requirements, and cover letter controls.`
                 : 'Go Pro to keep tailoring without interruption.';
   const signedOutHeading =
     reason === 'savedLimit'
