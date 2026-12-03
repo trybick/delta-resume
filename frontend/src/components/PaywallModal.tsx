@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react';
 import { FocusTrap, List, Modal, Paper, Stack, Text, ThemeIcon, Title } from '@mantine/core';
 import { SignUp, useAuth, useUser } from '@clerk/clerk-react';
+import { usePlans, useSubscription } from '@clerk/clerk-react/experimental';
 import { IconCheck } from '@tabler/icons-react';
 import { AnalyticsEvents, trackEvent } from '../lib/analytics';
 import { extraFreeRunsAfterSignup } from '../lib/constants';
@@ -64,6 +65,8 @@ const PaywallModal = ({
   const { isSignedIn } = useUser();
   const { has } = useAuth();
   const wasSignedOutRef = useRef(false);
+  const { data: plans } = usePlans({ for: 'user', pageSize: 20 });
+  const { data: subscription } = useSubscription({ for: 'user', enabled: isSignedIn === true });
 
   const hasProPlan = has?.({ plan: 'pro' }) ?? false;
 
@@ -173,8 +176,29 @@ const PaywallModal = ({
     'DOCX and PDF export',
   ];
 
-  const handleSubscriptionComplete = () => {
+  const handleSubscriptionComplete = (billingPeriod: 'month' | 'annual') => {
     trackEvent(AnalyticsEvents.SubscriptionComplete, { reason });
+
+    const proPlan = plans?.find((plan) => plan.slug === 'pro');
+    if (proPlan) {
+      const isAnnual = billingPeriod === 'annual';
+      const amount = isAnnual
+        ? proPlan.annualFee?.amount ?? proPlan.fee.amount * 12
+        : proPlan.fee.amount;
+      const currency = proPlan.fee.currency;
+
+      const latestSubscriptionItem = subscription?.subscriptionItems.find(
+        (item) => item.plan.slug === 'pro',
+      );
+      const transactionId = latestSubscriptionItem?.id;
+
+      trackEvent('purchase', {
+        value: amount / 100,
+        currency: currency,
+        ...(transactionId && { transaction_id: transactionId }),
+      });
+    }
+
     onSubscriptionChange();
     onClose();
   };

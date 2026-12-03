@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, Box, Container, Grid, useMantineTheme } from '@mantine/core';
 import { useMediaQuery } from '@mantine/hooks';
-import { useAuth } from '@clerk/clerk-react';
+import { useAuth, useUser } from '@clerk/clerk-react';
 import { useSubscription } from '@clerk/clerk-react/experimental';
 import { IconAlertCircle } from '@tabler/icons-react';
 import AppHeader from './components/AppHeader';
@@ -37,6 +37,7 @@ import type { AddedBullet, ChangeDecision, PaywallReason } from './lib/types';
 
 const HAS_USED_TOOL_STORAGE_KEY = 'delta-resume:has-used-tool';
 const SIGNUP_BANNER_DISMISS_KEY = 'deltaResume.signupBannerDismissed';
+const SIGNUP_EVENT_TRACKED_KEY = 'delta-resume:signup-event-tracked';
 const TOOL_PATH = '/app';
 const APPLICATIONS_PATH = '/applications';
 
@@ -114,6 +115,7 @@ const getNextMonthlyResetAt = (periodStart: Date, now: Date = new Date()): Date 
 
 const App = () => {
   const { isSignedIn, isLoaded, getToken } = useAuth();
+  const { user } = useUser();
   const { data: subscription } = useSubscription({
     for: 'user',
     enabled: isSignedIn === true,
@@ -278,6 +280,28 @@ const App = () => {
     void loadSavedResumes();
     void loadRuns();
   }, [isLoaded, isSignedIn, loadCredits, loadSavedResumes, loadRuns]);
+
+  useEffect(() => {
+    if (!isLoaded || !isSignedIn || !user) return;
+
+    try {
+      const tracked = localStorage.getItem(SIGNUP_EVENT_TRACKED_KEY);
+      if (tracked) return;
+
+      const createdAt = user.createdAt;
+      if (!createdAt) return;
+
+      const accountAgeMs = Date.now() - createdAt.getTime();
+      const isNewAccount = accountAgeMs < 30000;
+
+      if (isNewAccount) {
+        trackEvent('sign_up', { method: 'clerk' });
+        localStorage.setItem(SIGNUP_EVENT_TRACKED_KEY, 'true');
+      }
+    } catch {
+      return;
+    }
+  }, [isLoaded, isSignedIn, user]);
 
   useEffect(() => {
     if (status !== 'done' || !isStackedLayout) return;

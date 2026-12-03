@@ -22,7 +22,7 @@ type BillingPeriod = 'month' | 'annual';
 
 type ProPlanShowcaseProps = {
   onCheckoutOpen: () => void;
-  onSubscriptionComplete: () => void;
+  onSubscriptionComplete: (billingPeriod: BillingPeriod) => void;
 };
 
 const ProPlanShowcase = ({ onCheckoutOpen, onSubscriptionComplete }: ProPlanShowcaseProps) => {
@@ -133,7 +133,7 @@ const ProPlanShowcase = ({ onCheckoutOpen, onSubscriptionComplete }: ProPlanShow
               planId={planId}
               planPeriod={billingPeriod}
               for="user"
-              onSubscriptionComplete={onSubscriptionComplete}
+              onSubscriptionComplete={() => onSubscriptionComplete(billingPeriod)}
             >
               <Button
                 size="md"
