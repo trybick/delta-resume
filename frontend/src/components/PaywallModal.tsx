@@ -1,10 +1,9 @@
 import { useEffect, useRef } from 'react';
 import { FocusTrap, List, Modal, Paper, Stack, Text, ThemeIcon, Title } from '@mantine/core';
-import { SignUp, useAuth, useClerk, useUser } from '@clerk/clerk-react';
+import { SignUp, useAuth, useUser } from '@clerk/clerk-react';
 import { IconCheck } from '@tabler/icons-react';
-import { AnalyticsEvents, trackEvent, trackPurchase } from '../lib/analytics';
+import { AnalyticsEvents, trackEvent } from '../lib/analytics';
 import { extraFreeRunsAfterSignup } from '../lib/constants';
-import { getPaidProCheckoutPurchase } from '../lib/conversionTracking';
 import type { PaywallReason } from '../lib/types';
 import ProFeatureList from './ProFeatureList';
 import ProPlanShowcase from './ProPlanShowcase';
@@ -64,9 +63,7 @@ const PaywallModal = ({
 }: PaywallModalProps) => {
   const { isSignedIn } = useUser();
   const { has } = useAuth();
-  const clerk = useClerk();
   const wasSignedOutRef = useRef(false);
-  const paymentSnapshotRef = useRef<Promise<Set<string> | null> | null>(null);
 
   const hasProPlan = has?.({ plan: 'pro' }) ?? false;
 
@@ -91,29 +88,12 @@ const PaywallModal = ({
   }, [opened, isSignedIn, hasProPlan, onSubscriptionChange]);
 
   useEffect(() => {
-    if (!opened) return;
-    if ((reason === 'savedLimit' || reason === 'coverLetter' || reason === 'gaps') && hasProPlan) {
-      onClose();
-    }
-  }, [opened, reason, hasProPlan, onClose]);
+    if (opened && hasProPlan) onClose();
+  }, [opened, hasProPlan, onClose]);
 
-  useEffect(() => {
-    if (!opened || !isSignedIn) return;
-    if (reason === 'signUp' || reason === 'export') {
-      onClose();
-    }
-  }, [opened, isSignedIn, reason, onClose]);
+  if (hasProPlan) return null;
 
-  useEffect(() => {
-    if (!opened || !isSignedIn || !clerk.loaded) return;
-    paymentSnapshotRef.current = clerk.billing
-      .getPaymentAttempts({ pageSize: 20 })
-      .then((result) => new Set(result.data.map((payment) => payment.id)))
-      .catch(() => null);
-  }, [opened, isSignedIn, clerk]);
-
-  const extraFreeRuns =
-    freeCreditTotal !== null ? extraFreeRunsAfterSignup(freeCreditTotal) : 3;
+  const extraFreeRuns = freeCreditTotal !== null ? extraFreeRunsAfterSignup(freeCreditTotal) : 3;
 
   const signedInTitle =
     reason === 'savedLimit'
@@ -134,7 +114,9 @@ const PaywallModal = ({
           ? 'See exactly what the job asks for that you\u2019re missing'
           : reason === 'upgrade'
             ? 'Never send an untailored resume again'
-            : 'You\u2019re out of credits';
+            : reason === 'credits'
+              ? 'You\u2019re out of credits'
+              : 'You\u2019re signed in';
   const signedInDescription =
     reason === 'savedLimit'
       ? 'Go Pro to save up to 10 resumes and keep every application in one place.'
@@ -177,31 +159,16 @@ const PaywallModal = ({
                 : reason === 'signUp'
                   ? `Want ${extraFreeRuns} more free runs? Create a free account. This result is saved to Your applications and you can export it as DOCX or PDF.`
                   : null;
-  const showFreeAccountBenefits = reason === 'signUp' || reason === 'export' || reason === 'credits';
+  const showFreeAccountBenefits =
+    reason === 'signUp' || reason === 'export' || reason === 'credits';
   const freeAccountBenefits = [
     `${extraFreeRuns} more free runs`,
     'Saved history in Your applications',
     'DOCX and PDF export',
   ];
 
-  const trackPaidPurchase = async () => {
-    const knownIds = paymentSnapshotRef.current ? await paymentSnapshotRef.current : null;
-    if (!knownIds) return;
-
-    for (let attempt = 0; attempt < 5; attempt += 1) {
-      const result = await clerk.billing.getPaymentAttempts({ pageSize: 20 }).catch(() => null);
-      const purchase = result ? getPaidProCheckoutPurchase(result.data, knownIds) : null;
-      if (purchase) {
-        trackPurchase(purchase);
-        return;
-      }
-      await new Promise((resolve) => window.setTimeout(resolve, 400));
-    }
-  };
-
   const handleSubscriptionComplete = () => {
     trackEvent(AnalyticsEvents.SubscriptionComplete, { reason });
-    void trackPaidPurchase();
     onSubscriptionChange();
     onClose();
   };

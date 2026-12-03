@@ -66,13 +66,6 @@ export const usePaywall = ({
     if (!pendingReason) return;
     sessionStorage.removeItem(PENDING_PAYWALL_KEY);
 
-    if (pendingReason === 'signUp' || pendingReason === 'export') {
-      setPaywallReason((current) =>
-        current === 'signUp' || current === 'export' ? null : current,
-      );
-      return;
-    }
-
     let shouldTrack = false;
     setPaywallReason((current) => {
       if (current !== null) return current;
