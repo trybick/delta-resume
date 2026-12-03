@@ -21,7 +21,7 @@ import { useCoverLetter } from './hooks/useCoverLetter';
 import { useResumeDocument } from './hooks/useResumeDocument';
 import { usePaywall } from './hooks/usePaywall';
 import { AnalyticsEvents, trackEvent } from './lib/analytics';
-import { getSignUpEventParams, signUpStorageKey } from './lib/conversionTracking';
+import { getSignUpEventParams, signUpStorageKey, snapshotFromClerk } from './lib/conversionTracking';
 import { ApiError, claimTailorRun, getTailorRun, patchTailorRunDecisions } from './lib/api';
 import { registerTokenGetter } from './lib/authToken';
 import { isProPlan as checkIsProPlan } from './lib/constants';
@@ -284,27 +284,13 @@ const App = () => {
   useEffect(() => {
     if (!isLoaded || !clerk.loaded) return;
 
-    const tryTrackSignUp = (
-      nextUserId: string | undefined,
-      session: { id: string; status: string } | null | undefined,
-      signUp: (typeof clerk.client)['signUp'],
-    ) => {
-      if (!nextUserId) return;
-      const params = getSignUpEventParams({
-        userId: nextUserId,
-        sessionId: session?.id,
-        sessionStatus: session?.status,
-        signUp: {
-          createdUserId: signUp.createdUserId,
-          createdSessionId: signUp.createdSessionId,
-          status: signUp.status,
-          strategy: signUp.verifications.externalAccount.strategy,
-          emailAddress: signUp.emailAddress,
-        },
-      });
+    const tryTrackSignUp = () => {
+      const snapshot = snapshotFromClerk(clerk);
+      if (!snapshot.userId) return;
+      const params = getSignUpEventParams(snapshot);
       if (!params) return;
 
-      const key = signUpStorageKey(nextUserId);
+      const key = signUpStorageKey(snapshot.userId);
       try {
         if (localStorage.getItem(key) === '1') return;
       } catch {
@@ -318,9 +304,9 @@ const App = () => {
       }
     };
 
-    tryTrackSignUp(clerk.user?.id, clerk.session, clerk.client.signUp);
-    return clerk.addListener(({ user: nextUser, session, client }) => {
-      tryTrackSignUp(nextUser?.id, session, client.signUp);
+    tryTrackSignUp();
+    return clerk.addListener(() => {
+      tryTrackSignUp();
     });
   }, [isLoaded, clerk]);
 

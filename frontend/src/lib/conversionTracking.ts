@@ -17,8 +17,35 @@ export type SignUpSnapshot = {
   signUp: SignUpSignal;
 };
 
+export type ClerkSignUpSource = {
+  user?: { id: string } | null;
+  session?: { id: string; status: string } | null;
+  client?: {
+    signUp: {
+      createdUserId: string | null;
+      createdSessionId: string | null;
+      status: string | null;
+      emailAddress: string | null;
+      verifications: { externalAccount: { strategy: string | null } };
+    };
+  } | null;
+};
+
 export const signUpStorageKey = (userId: string): string =>
   `delta-resume:signup-event:${userId}`;
+
+export const snapshotFromClerk = (source: ClerkSignUpSource): SignUpSnapshot => ({
+  userId: source.user?.id,
+  sessionId: source.session?.id,
+  sessionStatus: source.session?.status,
+  signUp: {
+    createdUserId: source.client?.signUp.createdUserId ?? null,
+    createdSessionId: source.client?.signUp.createdSessionId ?? null,
+    status: source.client?.signUp.status ?? null,
+    strategy: source.client?.signUp.verifications.externalAccount.strategy,
+    emailAddress: source.client?.signUp.emailAddress,
+  },
+});
 
 export const getSignUpEventParams = (snapshot: SignUpSnapshot): Record<string, string> | null => {
   if (!snapshot.userId || !snapshot.sessionId) return null;

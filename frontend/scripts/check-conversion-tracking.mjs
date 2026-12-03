@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 
 const conversions = await import('../src/lib/conversionTracking.ts');
-const { getSignUpEventParams, signUpStorageKey } = conversions;
+const { getSignUpEventParams, signUpStorageKey, snapshotFromClerk } = conversions;
 
 const completeSignUp = {
   createdUserId: 'user_new',
@@ -119,6 +119,43 @@ check('repeated active delivery emits once', () => {
   const result = deliver([matchingSnapshot('active'), matchingSnapshot('active')]);
   assert.deepEqual(result.emitted, [{ method: 'oauth_google' }]);
   assert.equal(result.tracked.size, 1);
+});
+
+check('same-ID status change uses current getters, not stale listener args', () => {
+  const clerkLike = (sessionStatus) => ({
+    user: { id: 'user_new' },
+    session: {
+      id: 'sess_now',
+      status: sessionStatus,
+      lastActiveToken: 'tok',
+      updatedAt: 1,
+    },
+    client: {
+      signUp: {
+        ...completeSignUp,
+        verifications: { externalAccount: { strategy: completeSignUp.strategy } },
+      },
+    },
+  });
+
+  const staleActive = clerkLike('active');
+  const currentPending = clerkLike('pending');
+  assert.equal(staleActive.session.id, currentPending.session.id);
+  assert.equal(staleActive.session.lastActiveToken, currentPending.session.lastActiveToken);
+  assert.equal(staleActive.session.updatedAt, currentPending.session.updatedAt);
+
+  assert.deepEqual(getSignUpEventParams(snapshotFromClerk(staleActive)), {
+    method: 'oauth_google',
+  });
+  assert.equal(getSignUpEventParams(snapshotFromClerk(currentPending)), null);
+
+  const fromNotify = (_callbackResources, current) =>
+    getSignUpEventParams(snapshotFromClerk(current));
+
+  assert.equal(fromNotify(staleActive, currentPending), null);
+  assert.deepEqual(fromNotify(clerkLike('pending'), clerkLike('active')), {
+    method: 'oauth_google',
+  });
 });
 
 check('second new account uses a different storage key', () => {
