@@ -1,5 +1,15 @@
 import { useEffect, useRef } from 'react';
-import { FocusTrap, List, Modal, Paper, Stack, Text, ThemeIcon, Title } from '@mantine/core';
+import {
+  Button,
+  FocusTrap,
+  List,
+  Modal,
+  Paper,
+  Stack,
+  Text,
+  ThemeIcon,
+  Title,
+} from '@mantine/core';
 import { SignUp, useAuth, useUser } from '@clerk/clerk-react';
 import { IconCheck } from '@tabler/icons-react';
 import { AnalyticsEvents, trackEvent } from '../lib/analytics';
@@ -89,14 +99,13 @@ const PaywallModal = ({
 
   useEffect(() => {
     if (!opened) return;
-    if ((reason === 'savedLimit' || reason === 'coverLetter' || reason === 'gaps') && hasProPlan) {
+    if (hasProPlan) {
       onClose();
     }
-  }, [opened, reason, hasProPlan, onClose]);
+  }, [opened, hasProPlan, onClose]);
 
-
-  const extraFreeRuns =
-    freeCreditTotal !== null ? extraFreeRunsAfterSignup(freeCreditTotal) : 3;
+  const extraFreeRuns = freeCreditTotal !== null ? extraFreeRunsAfterSignup(freeCreditTotal) : 3;
+  const showContinueFree = reason === 'signUp' || reason === 'export';
 
   const signedInTitle =
     reason === 'savedLimit'
@@ -107,7 +116,11 @@ const PaywallModal = ({
           ? 'Upgrade to unlock missing requirements'
           : reason === 'upgrade'
             ? 'Upgrade to Pro'
-            : 'Upgrade to keep tailoring';
+            : reason === 'export'
+              ? 'Export is unlocked'
+              : reason === 'signUp'
+                ? 'Your account is ready'
+                : 'Upgrade to keep tailoring';
   const signedInHeading =
     reason === 'savedLimit'
       ? 'You\u2019ve reached your saved resume limit'
@@ -117,7 +130,11 @@ const PaywallModal = ({
           ? 'See exactly what the job asks for that you\u2019re missing'
           : reason === 'upgrade'
             ? 'Never send an untailored resume again'
-            : 'You\u2019re out of credits';
+            : reason === 'export'
+              ? 'Export is unlocked'
+              : reason === 'signUp'
+                ? 'Your free account is ready'
+                : 'You\u2019re out of credits';
   const signedInDescription =
     reason === 'savedLimit'
       ? 'Go Pro to save up to 10 resumes and keep every application in one place.'
@@ -127,7 +144,11 @@ const PaywallModal = ({
           ? 'Pro shows the full requirements list, not just the first gap, plus a ready-to-edit bullet for each.'
           : reason === 'upgrade'
             ? 'Tailor every application, fill every gap, and keep your full history.'
-            : 'Go Pro to keep tailoring without interruption.';
+            : reason === 'export'
+              ? 'You can export this resume as DOCX or PDF. Go Pro for unlimited tailoring, missing requirements, and cover letter controls.'
+              : reason === 'signUp'
+                ? `You have ${extraFreeRuns} more free runs. Go Pro for unlimited tailoring, missing requirements, and cover letter controls.`
+                : 'Go Pro to keep tailoring without interruption.';
   const signedOutHeading =
     reason === 'savedLimit'
       ? 'Save more resumes with Pro'
@@ -160,7 +181,8 @@ const PaywallModal = ({
                 : reason === 'signUp'
                   ? `Want ${extraFreeRuns} more free runs? Create a free account. This result is saved to Your applications and you can export it as DOCX or PDF.`
                   : null;
-  const showFreeAccountBenefits = reason === 'signUp' || reason === 'export' || reason === 'credits';
+  const showFreeAccountBenefits =
+    reason === 'signUp' || reason === 'export' || reason === 'credits';
   const freeAccountBenefits = [
     `${extraFreeRuns} more free runs`,
     'Saved history in Your applications',
@@ -194,9 +216,14 @@ const PaywallModal = ({
             </Text>
           </div>
           <ProPlanShowcase
-            onCheckoutOpen={() => {}}
+            onCheckoutOpen={onClose}
             onSubscriptionComplete={handleSubscriptionComplete}
           />
+          {showContinueFree && (
+            <Button variant="subtle" color="gray" size="md" fullWidth onClick={onClose}>
+              Continue with free account
+            </Button>
+          )}
         </Stack>
       ) : (
         <Stack gap="md" align="center">
