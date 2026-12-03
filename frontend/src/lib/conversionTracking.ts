@@ -10,19 +10,23 @@ export type SignUpSignal = {
   emailAddress?: string | null;
 };
 
+export type SignUpSnapshot = {
+  userId: string | null | undefined;
+  sessionId: string | null | undefined;
+  sessionStatus: string | null | undefined;
+  signUp: SignUpSignal;
+};
+
 export const signUpStorageKey = (userId: string): string =>
   `delta-resume:signup-event:${userId}`;
 
-export const getSignUpEventParams = (
-  userId: string,
-  sessionId: string | null | undefined,
-  signUp: SignUpSignal,
-): Record<string, string> | null => {
-  if (!sessionId) return null;
-  if (signUp.status !== 'complete') return null;
-  if (signUp.createdUserId !== userId) return null;
-  if (signUp.createdSessionId !== sessionId) return null;
+export const getSignUpEventParams = (snapshot: SignUpSnapshot): Record<string, string> | null => {
+  if (!snapshot.userId || !snapshot.sessionId) return null;
+  if (snapshot.sessionStatus !== 'active') return null;
+  if (snapshot.signUp.status !== 'complete') return null;
+  if (snapshot.signUp.createdUserId !== snapshot.userId) return null;
+  if (snapshot.signUp.createdSessionId !== snapshot.sessionId) return null;
 
-  const method = signUp.strategy || (signUp.emailAddress ? 'email' : undefined);
+  const method = snapshot.signUp.strategy || (snapshot.signUp.emailAddress ? 'email' : undefined);
   return method ? { method } : {};
 };

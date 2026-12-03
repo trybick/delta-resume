@@ -3,6 +3,35 @@ import assert from 'node:assert/strict';
 const conversions = await import('../src/lib/conversionTracking.ts');
 const { getSignUpEventParams, signUpStorageKey } = conversions;
 
+const completeSignUp = {
+  createdUserId: 'user_new',
+  createdSessionId: 'sess_now',
+  status: 'complete',
+  strategy: 'oauth_google',
+  emailAddress: 'a@example.com',
+};
+
+const matchingSnapshot = (sessionStatus) => ({
+  userId: 'user_new',
+  sessionId: 'sess_now',
+  sessionStatus,
+  signUp: completeSignUp,
+});
+
+const deliver = (snapshots) => {
+  const tracked = new Set();
+  const emitted = [];
+  for (const snapshot of snapshots) {
+    const params = getSignUpEventParams(snapshot);
+    if (!params || !snapshot.userId) continue;
+    const key = signUpStorageKey(snapshot.userId);
+    if (tracked.has(key)) continue;
+    emitted.push(params);
+    tracked.add(key);
+  }
+  return { emitted, tracked };
+};
+
 let passed = 0;
 const check = (name, fn) => {
   fn();
@@ -11,31 +40,34 @@ const check = (name, fn) => {
 };
 
 check('sign_up fires only for this user and the active Clerk session', () => {
-  const params = getSignUpEventParams('user_new', 'sess_now', {
-    createdUserId: 'user_new',
-    createdSessionId: 'sess_now',
-    status: 'complete',
-    strategy: 'oauth_google',
-    emailAddress: 'a@example.com',
-  });
-  assert.deepEqual(params, { method: 'oauth_google' });
+  assert.deepEqual(getSignUpEventParams(matchingSnapshot('active')), { method: 'oauth_google' });
 });
 
 check('existing-user sign-in does not emit sign_up', () => {
   assert.equal(
-    getSignUpEventParams('user_old', 'sess_now', {
-      createdUserId: null,
-      createdSessionId: null,
-      status: null,
+    getSignUpEventParams({
+      userId: 'user_old',
+      sessionId: 'sess_now',
+      sessionStatus: 'active',
+      signUp: {
+        createdUserId: null,
+        createdSessionId: null,
+        status: null,
+      },
     }),
     null,
   );
   assert.equal(
-    getSignUpEventParams('user_old', 'sess_now', {
-      createdUserId: 'user_other',
-      createdSessionId: 'sess_now',
-      status: 'complete',
-      strategy: 'oauth_google',
+    getSignUpEventParams({
+      userId: 'user_old',
+      sessionId: 'sess_now',
+      sessionStatus: 'active',
+      signUp: {
+        createdUserId: 'user_other',
+        createdSessionId: 'sess_now',
+        status: 'complete',
+        strategy: 'oauth_google',
+      },
     }),
     null,
   );
@@ -43,22 +75,50 @@ check('existing-user sign-in does not emit sign_up', () => {
 
 check('completed sign-up from an older session does not emit', () => {
   assert.equal(
-    getSignUpEventParams('user_new', 'sess_now', {
-      createdUserId: 'user_new',
-      createdSessionId: 'sess_old',
-      status: 'complete',
-      strategy: 'oauth_google',
+    getSignUpEventParams({
+      userId: 'user_new',
+      sessionId: 'sess_now',
+      sessionStatus: 'active',
+      signUp: { ...completeSignUp, createdSessionId: 'sess_old' },
     }),
     null,
   );
   assert.equal(
-    getSignUpEventParams('user_new', null, {
-      createdUserId: 'user_new',
-      createdSessionId: 'sess_now',
-      status: 'complete',
+    getSignUpEventParams({
+      userId: 'user_new',
+      sessionId: null,
+      sessionStatus: 'active',
+      signUp: completeSignUp,
     }),
     null,
   );
+});
+
+check('pending session on bootstrap or listener does not emit or dedupe', () => {
+  const pending = deliver([matchingSnapshot('pending')]);
+  assert.deepEqual(pending.emitted, []);
+  assert.equal(pending.tracked.size, 0);
+  assert.equal(getSignUpEventParams(matchingSnapshot('pending')), null);
+});
+
+check('abandoned session never emits', () => {
+  assert.equal(getSignUpEventParams(matchingSnapshot('abandoned')), null);
+  const result = deliver([matchingSnapshot('abandoned'), matchingSnapshot('abandoned')]);
+  assert.deepEqual(result.emitted, []);
+  assert.equal(result.tracked.size, 0);
+});
+
+check('pending then active emits once', () => {
+  const result = deliver([matchingSnapshot('pending'), matchingSnapshot('active')]);
+  assert.deepEqual(result.emitted, [{ method: 'oauth_google' }]);
+  assert.equal(result.tracked.size, 1);
+  assert.ok(result.tracked.has(signUpStorageKey('user_new')));
+});
+
+check('repeated active delivery emits once', () => {
+  const result = deliver([matchingSnapshot('active'), matchingSnapshot('active')]);
+  assert.deepEqual(result.emitted, [{ method: 'oauth_google' }]);
+  assert.equal(result.tracked.size, 1);
 });
 
 check('second new account uses a different storage key', () => {
