@@ -88,21 +88,12 @@ const PaywallModal = ({
   }, [opened, isSignedIn, hasProPlan, onSubscriptionChange]);
 
   useEffect(() => {
-    if (!opened) return;
-    if ((reason === 'savedLimit' || reason === 'coverLetter' || reason === 'gaps') && hasProPlan) {
-      onClose();
-    }
-  }, [opened, reason, hasProPlan, onClose]);
+    if (opened && hasProPlan) onClose();
+  }, [opened, hasProPlan, onClose]);
 
-  useEffect(() => {
-    if (!opened || !isSignedIn) return;
-    if (reason === 'signUp' || reason === 'export') {
-      onClose();
-    }
-  }, [opened, isSignedIn, reason, onClose]);
+  if (hasProPlan) return null;
 
-  const extraFreeRuns =
-    freeCreditTotal !== null ? extraFreeRunsAfterSignup(freeCreditTotal) : 3;
+  const extraFreeRuns = freeCreditTotal !== null ? extraFreeRunsAfterSignup(freeCreditTotal) : 3;
 
   const signedInTitle =
     reason === 'savedLimit'
@@ -123,7 +114,9 @@ const PaywallModal = ({
           ? 'See exactly what the job asks for that you\u2019re missing'
           : reason === 'upgrade'
             ? 'Never send an untailored resume again'
-            : 'You\u2019re out of credits';
+            : reason === 'credits'
+              ? 'You\u2019re out of credits'
+              : 'You\u2019re signed in';
   const signedInDescription =
     reason === 'savedLimit'
       ? 'Go Pro to save up to 10 resumes and keep every application in one place.'
@@ -166,7 +159,8 @@ const PaywallModal = ({
                 : reason === 'signUp'
                   ? `Want ${extraFreeRuns} more free runs? Create a free account. This result is saved to Your applications and you can export it as DOCX or PDF.`
                   : null;
-  const showFreeAccountBenefits = reason === 'signUp' || reason === 'export' || reason === 'credits';
+  const showFreeAccountBenefits =
+    reason === 'signUp' || reason === 'export' || reason === 'credits';
   const freeAccountBenefits = [
     `${extraFreeRuns} more free runs`,
     'Saved history in Your applications',
