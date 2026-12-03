@@ -1,8 +1,11 @@
 import { useEffect, useState } from 'react';
+import { useAuth } from '@clerk/clerk-react';
 import { ApiError, getPassStatus } from '../lib/api';
 
 const POLL_INTERVAL_MS = 2_000;
 const POLL_WINDOW_MS = 30_000;
+
+export const usePassAuthSessionId = () => useAuth().sessionId;
 
 export type PassConfirmation =
   | { kind: 'checking' | 'unconfirmed' | 'error' | 'authError' }

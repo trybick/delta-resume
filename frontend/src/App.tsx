@@ -15,7 +15,7 @@ import TailorResultsSection from './components/TailorResultsSection';
 import PaywallModal from './components/PaywallModal';
 import PassReturnNotice from './components/PassReturnNotice';
 import { useCredits } from './hooks/useCredits';
-import { usePassConfirmation } from './hooks/usePassConfirmation';
+import { usePassAuthSessionId, usePassConfirmation } from './hooks/usePassConfirmation';
 import { useSavedResumes } from './hooks/useSavedResumes';
 import { useTailorRun } from './hooks/useTailorRun';
 import { useTailorRuns } from './hooks/useTailorRuns';
@@ -117,7 +117,7 @@ const getNextMonthlyResetAt = (periodStart: Date, now: Date = new Date()): Date 
 };
 
 const App = () => {
-  const { isSignedIn, isLoaded, getToken, sessionId } = useAuth();
+  const { isSignedIn, isLoaded, getToken } = useAuth();
   const clerk = useClerk();
   const { data: subscription } = useSubscription({
     for: 'user',
@@ -150,6 +150,7 @@ const App = () => {
   const restoredPendingRunRef = useRef(false);
   const claimedPendingRunRef = useRef(false);
 
+  const sessionId = usePassAuthSessionId();
   const { credits, outOfCredits, creditsLabel, isLoadingCredits, creditsError, loadCredits } =
     useCredits(sessionId);
   const {
