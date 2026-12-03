@@ -27,7 +27,7 @@ type ProPlanShowcaseProps = {
 
 const ProPlanShowcase = ({ onCheckoutOpen, onSubscriptionComplete }: ProPlanShowcaseProps) => {
   const { isSignedIn } = useUser();
-  const [billingPeriod, setBillingPeriod] = useState<BillingPeriod>('annual');
+  const [billingPeriod, setBillingPeriod] = useState<BillingPeriod>('month');
   const {
     monthlyPrice,
     annualMonthlyPrice,

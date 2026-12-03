@@ -1,4 +1,4 @@
-type GtagCommand = 'config' | 'event' | 'js' | 'set';
+type GtagCommand = 'config' | 'event' | 'get' | 'js' | 'set';
 
 declare global {
   interface Window {
@@ -140,6 +140,25 @@ export const trackEvent = (
 ) => {
   if (!measurementId) return;
   window.gtag('event', name, params);
+};
+
+export const getGaClientId = (): Promise<string | undefined> => {
+  const id = measurementId;
+  if (!id || typeof window.gtag !== 'function') return Promise.resolve(undefined);
+
+  return new Promise((resolve) => {
+    const timer = window.setTimeout(() => resolve(undefined), 350);
+    const finish = (value: unknown) => {
+      window.clearTimeout(timer);
+      // GA4's web client ID consists of two numeric components.
+      resolve(typeof value === 'string' && /^\d{1,20}\.\d{1,20}$/.test(value) ? value : undefined);
+    };
+    try {
+      window.gtag('get', id, 'client_id', finish);
+    } catch {
+      finish(undefined);
+    }
+  });
 };
 
 export const createDebouncedTracker = (name: AnalyticsEventName, waitMs = 1000) => {

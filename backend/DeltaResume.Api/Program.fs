@@ -62,6 +62,40 @@ module private Database =
         |> Option.map normalizeConnectionString
         |> Option.defaultValue "Host=localhost;Database=deltaresume"
 
+module private PassConfiguration =
+    let read name =
+        Environment.GetEnvironmentVariable(name)
+        |> Option.ofObj
+        |> Option.filter (String.IsNullOrWhiteSpace >> not)
+        |> Option.map (fun value -> value.Trim())
+
+    let signingSecret () = read "STRIPE_PASS_WEBHOOK_SECRET"
+
+    let stripe (webhookSecret: string option) =
+        match read "STRIPE_SECRET_KEY", read "STRIPE_PASS_PRICE_ID", read "PASS_APP_ORIGIN", webhookSecret with
+        | None, None, None, _ -> None
+        | Some key, Some priceId, Some appOrigin, Some _ ->
+            match Uri.TryCreate(appOrigin, UriKind.Absolute) with
+            | true, origin when
+                (origin.Scheme = Uri.UriSchemeHttps || (origin.Scheme = Uri.UriSchemeHttp && origin.IsLoopback))
+                && origin.AbsolutePath = "/"
+                && origin.Query = ""
+                && origin.Fragment = ""
+                && origin.UserInfo = "" ->
+                Some
+                    { SecretKey = key
+                      PriceId = priceId
+                      AppOrigin = origin }
+            | _ -> failwith "PASS_APP_ORIGIN must be an HTTPS origin (or a loopback HTTP origin)."
+        | _ ->
+            failwith "Pass checkout requires STRIPE_SECRET_KEY, STRIPE_PASS_PRICE_ID, PASS_APP_ORIGIN, and STRIPE_PASS_WEBHOOK_SECRET."
+
+    let analytics () =
+        match read "GA4_MEASUREMENT_ID", read "GA4_API_SECRET" with
+        | None, None -> None
+        | Some id, Some secret -> Some { MeasurementId = id; ApiSecret = secret }
+        | _ -> failwith "Pass analytics requires both GA4_MEASUREMENT_ID and GA4_API_SECRET."
+
 [<EntryPoint>]
 let main args =
     DotNetEnv.Env.Load() |> ignore
@@ -148,6 +182,39 @@ let main args =
         .AddHttpClient("clerk", fun client -> client.Timeout <- TimeSpan.FromSeconds 10.0)
     |> ignore
 
+    let passWebhookSecret = PassConfiguration.signingSecret ()
+    let stripePassOptions = PassConfiguration.stripe passWebhookSecret
+    let passAnalyticsOptions = PassConfiguration.analytics ()
+
+    if stripePassOptions.IsSome && passAnalyticsOptions.IsNone then
+        failwith "Pass checkout requires GA4_MEASUREMENT_ID and GA4_API_SECRET."
+
+    builder.Services
+        .AddHttpClient("stripe-pass", fun client ->
+            client.BaseAddress <- Uri("https://api.stripe.com/v1/")
+            client.Timeout <- TimeSpan.FromSeconds 8.0)
+        .ConfigurePrimaryHttpMessageHandler(fun () ->
+            new HttpClientHandler(AllowAutoRedirect = false) :> HttpMessageHandler)
+    |> ignore
+
+    builder.Services
+        .AddHttpClient("pass-analytics", fun client ->
+            client.BaseAddress <- Uri("https://www.google-analytics.com/")
+            client.Timeout <- TimeSpan.FromSeconds 8.0)
+        .ConfigurePrimaryHttpMessageHandler(fun () ->
+            new HttpClientHandler(AllowAutoRedirect = false) :> HttpMessageHandler)
+        .RemoveAllLoggers()
+    |> ignore
+
+    builder.Services.AddSingleton<PassWebhookOptions>({ SigningSecret = passWebhookSecret }) |> ignore
+    builder.Services.AddSingleton<StripePassClient>(fun provider ->
+        StripePassClient(provider.GetRequiredService<IHttpClientFactory>(), stripePassOptions))
+    |> ignore
+
+    builder.Services.AddSingleton<PassAnalyticsClient>(fun provider ->
+        PassAnalyticsClient(provider.GetRequiredService<IHttpClientFactory>(), passAnalyticsOptions))
+    |> ignore
+
     let jsonOptions =
         JsonSerializerOptions(PropertyNamingPolicy = JsonNamingPolicy.CamelCase)
 
@@ -189,6 +256,9 @@ let main args =
     builder.Services.AddSingleton<PdfConverter>() |> ignore
 
     builder.Services.AddSingleton<CreditStore>(fun _ -> PostgresCreditStore(connectionString) :> CreditStore)
+    |> ignore
+
+    builder.Services.AddSingleton<PostgresPassStore>(fun _ -> PostgresPassStore(connectionString))
     |> ignore
 
     builder.Services.AddSingleton<DatabaseHealthCheck>(DatabaseHealthCheck(connectionString))

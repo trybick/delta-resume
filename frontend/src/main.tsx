@@ -1,3 +1,4 @@
+import './lib/passReturnLocation';
 import './instrument';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';

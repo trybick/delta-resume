@@ -34,8 +34,21 @@ jobs:
         run: npm run lint
 
   backend:
-    name: Backend (dotnet build)
+    name: Backend (build + pass checks)
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: deltaresume_pass_checks
+          POSTGRES_PASSWORD: local_ci_password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     defaults:
       run:
         working-directory: backend/DeltaResume.Api
@@ -51,3 +64,8 @@ jobs:
 
       - name: Build
         run: dotnet build -c Release --no-restore
+
+      - name: Check pass entitlement and webhook
+        env:
+          PASS_TEST_DATABASE: Host=localhost;Database=deltaresume_pass_checks;Username=postgres;Password=local_ci_password;Maximum Pool Size=20
+        run: dotnet run -c Release --project ../DeltaResume.PassChecks

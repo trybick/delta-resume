@@ -25,14 +25,25 @@ type CreditService(store: CreditStore, options: IdentityOptions) =
         else
             Some(raw.Substring(0, 256))
 
-    let period (ctx: HttpContext) (identity: RequestIdentity) : UsagePeriod =
-        match identity with
-        | AuthenticatedUser(_, ProPlan) -> Identity.currentProPeriod ctx
-        | _ -> Lifetime
+    // Pro wins while both entitlements are active. A run uses exactly one period;
+    // the pass's expiry is unaffected by any time spent on Pro.
+    let quota (ctx: HttpContext) (identity: RequestIdentity) cancellationToken =
+        task {
+            match identity with
+            | AuthenticatedUser(_, ProPlan) -> return ProPlan, Identity.currentProPeriod ctx
+            | AuthenticatedUser(userId, _) ->
+                let! active = store.FindActivePass(userId, DateTimeOffset.UtcNow, cancellationToken)
 
-    let counters (ctx: HttpContext) (identity: RequestIdentity) : CreditCounter list =
+                return
+                    match active with
+                    | Some sessionId -> PassPlan, PassPeriod sessionId
+                    | None -> FreePlan, Lifetime
+            | GuestVisitor _ -> return GuestPlan, Lifetime
+        }
+
+    let counters (ctx: HttpContext) (identity: RequestIdentity) period : CreditCounter list =
         match identity with
-        | AuthenticatedUser(userId, ProPlan) -> [ ByUser(userId, Identity.currentProPeriod ctx) ]
+        | AuthenticatedUser(userId, _) when period <> Lifetime -> [ ByUser(userId, period) ]
         | AuthenticatedUser(userId, _) ->
             let fingerprint, _ = Identity.guestIdentifiers options ctx
 
@@ -45,6 +56,8 @@ type CreditService(store: CreditStore, options: IdentityOptions) =
     let charge
         (ctx: HttpContext)
         (identity: RequestIdentity)
+        (plan: CreditPlan)
+        (period: UsagePeriod)
         (feature: CreditFeature)
         (runId: Guid option)
         : CreditCharge =
@@ -54,17 +67,17 @@ type CreditService(store: CreditStore, options: IdentityOptions) =
             match identity with
             | AuthenticatedUser(userId, _) -> Some userId
             | GuestVisitor _ -> None
-          Period = period ctx identity
+          Period = period
           Email = Identity.tryGetEmail ctx.User
-          Plan = Identity.plan identity
+          Plan = plan
           Feature = feature
           IpHash = ipHash
           Fingerprint = fingerprint
           UserAgent = truncateUserAgent ctx
           RunId = runId }
 
-    let isUnlimited (identity: RequestIdentity) : bool =
-        options.UnlimitedGuestCredits && Identity.plan identity <> ProPlan
+    let isUnlimited plan =
+        options.UnlimitedGuestCredits && (plan = GuestPlan || plan = FreePlan)
 
     let isAuthenticated (identity: RequestIdentity) : bool =
         match identity with
@@ -79,20 +92,10 @@ type CreditService(store: CreditStore, options: IdentityOptions) =
     member _.GetStatus(ctx: HttpContext, cancellationToken: CancellationToken) : Task<CreditStatus> =
         task {
             let identity = Identity.resolve options ctx
-            let plan = Identity.plan identity
-
-            if isUnlimited identity then
-                let total = CreditPlan.creditLimit plan
-
-                return
-                    { Remaining = total
-                      Total = total
-                      Plan = plan
-                      IsAuthenticated = isAuthenticated identity
-                      FreeAccountTotal = CreditPlan.freeAccountTotal }
-            else
-
-            let! used = store.CountUsage(counters ctx identity, cancellationToken)
+            let! plan, period = quota ctx identity cancellationToken
+            let! used =
+                if isUnlimited plan then Task.FromResult(0)
+                else store.CountUsage(counters ctx identity period, cancellationToken)
             let total = CreditPlan.creditLimit plan
 
             return
@@ -106,17 +109,21 @@ type CreditService(store: CreditStore, options: IdentityOptions) =
     member _.TrySpend
         (ctx: HttpContext, feature: CreditFeature, runId: Guid option, cancellationToken: CancellationToken)
         : Task<CreditSpendResult> =
-        let identity = Identity.resolve options ctx
+        task {
+            let identity = Identity.resolve options ctx
+            let! plan, period = quota ctx identity cancellationToken
 
-        if isUnlimited identity then
-            Task.FromResult(SpendRecorded(OperationId.create ()))
-        else
-            store.TryRecordUsage(
-                charge ctx identity feature runId,
-                counters ctx identity,
-                CreditPlan.creditLimit (Identity.plan identity),
-                cancellationToken
-            )
+            if isUnlimited plan then
+                return SpendRecorded(OperationId.create ())
+            else
+                return!
+                    store.TryRecordUsage(
+                        charge ctx identity plan period feature runId,
+                        counters ctx identity period,
+                        CreditPlan.creditLimit plan,
+                        cancellationToken
+                    )
+        }
 
     member _.Refund(operationId: OperationId, cancellationToken: CancellationToken) : Task<unit> =
         store.MarkRefunded(operationId, cancellationToken)

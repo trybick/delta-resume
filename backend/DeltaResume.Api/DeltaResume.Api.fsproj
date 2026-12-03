@@ -18,6 +18,7 @@
     <Compile Include="Application/TailorRunService.fs" />
     <Compile Include="Infrastructure/PostgresRepository.fs" />
     <Compile Include="Infrastructure/CreditStore.fs" />
+    <Compile Include="Infrastructure/StripePass.fs" />
     <Compile Include="Infrastructure/ClerkUsers.fs" />
     <Compile Include="Infrastructure/ClaudeSentry.fs" />
     <Compile Include="Infrastructure/AnthropicEngine.fs" />
@@ -27,6 +28,7 @@
     <Compile Include="Api/Dtos.fs" />
     <Compile Include="Api/RateLimiting.fs" />
     <Compile Include="Api/Handlers.fs" />
+    <Compile Include="Api/PassHandlers.fs" />
     <Compile Include="Api/Routes.fs" />
     <Compile Include="Program.fs" />
   </ItemGroup>

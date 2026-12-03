@@ -134,6 +134,80 @@ export const getCredits = async (): Promise<CreditStatus> => {
   };
 };
 
+export type PassOffer = {
+  value: number;
+  currency: string;
+};
+
+const fetchPassWithTimeout = async <T>(
+  path: string,
+  init: RequestInit,
+  signal: AbortSignal,
+  timeoutMs: number,
+  readResponse: (response: Response) => Promise<T>,
+): Promise<T> => {
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  if (signal.aborted) abort();
+  else signal.addEventListener('abort', abort, { once: true });
+
+  const timer = window.setTimeout(abort, timeoutMs);
+  try {
+    const response = await fetch(`${API_BASE_URL}${path}`, { ...init, signal: controller.signal });
+    return await readResponse(response);
+  } finally {
+    window.clearTimeout(timer);
+    signal.removeEventListener('abort', abort);
+  }
+};
+
+export const getPassOffer = (signal: AbortSignal): Promise<PassOffer | null> =>
+  fetchPassWithTimeout('/api/pass/offer', {}, signal, 8_000, async (response) => {
+    if (response.status === 404) return null;
+    if (!response.ok) return throwApiError(response);
+    return (await response.json()) as PassOffer;
+  });
+
+const buildPassHeaders = async (): Promise<Record<string, string>> => {
+  const token = await getAuthToken();
+  if (!token) throw new ApiError(401, 'Sign in to continue.');
+  return { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` };
+};
+
+export const startPassCheckout = async (
+  attemptId: string,
+  clientId: string | undefined,
+  signal: AbortSignal,
+): Promise<{ url: string }> => {
+  return fetchPassWithTimeout(
+    '/api/pass/checkout',
+    {
+      method: 'POST',
+      headers: { ...(await buildPassHeaders()), 'Idempotency-Key': attemptId },
+      body: JSON.stringify({ clientId }),
+    },
+    signal,
+    15_000,
+    async (response) => {
+      if (!response.ok) return throwApiError(response);
+      return (await response.json()) as { url: string };
+    },
+  );
+};
+
+export const getPassStatus = async (
+  sessionId: string,
+  signal: AbortSignal,
+): Promise<{ expiresAt: string } | null> => {
+  const response = await fetch(
+    `${API_BASE_URL}/api/pass/status?${new URLSearchParams({ sessionId })}`,
+    { headers: await buildPassHeaders(), signal, cache: 'no-store' },
+  );
+  if (response.status === 404) return null;
+  if (!response.ok) return throwApiError(response);
+  return (await response.json()) as { expiresAt: string };
+};
+
 export const postTailor = async (
   resumeText: string,
   jobDescription: string,

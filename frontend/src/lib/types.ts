@@ -217,6 +217,7 @@ export type OriginalDocx = {
 export type PaywallReason =
   | 'credits'
   | 'savedLimit'
+  | 'history'
   | 'upgrade'
   | 'coverLetter'
   | 'gaps'
