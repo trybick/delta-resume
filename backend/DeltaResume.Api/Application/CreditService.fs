@@ -11,7 +11,8 @@ type CreditStatus =
       Total: int
       Plan: CreditPlan
       IsAuthenticated: bool
-      FreeAccountTotal: int }
+      FreeAccountTotal: int
+      PassExpiresAt: DateTimeOffset option }
 
 type CreditService(store: CreditStore, options: IdentityOptions) =
 
@@ -30,15 +31,16 @@ type CreditService(store: CreditStore, options: IdentityOptions) =
     let quota (ctx: HttpContext) (identity: RequestIdentity) cancellationToken =
         task {
             match identity with
-            | AuthenticatedUser(_, ProPlan) -> return ProPlan, Identity.currentProPeriod ctx
+            | AuthenticatedUser(_, ProPlan) ->
+                return ProPlan, Identity.currentProPeriod ctx, None
             | AuthenticatedUser(userId, _) ->
                 let! active = store.FindActivePass(userId, DateTimeOffset.UtcNow, cancellationToken)
 
                 return
                     match active with
-                    | Some sessionId -> PassPlan, PassPeriod sessionId
-                    | None -> FreePlan, Lifetime
-            | GuestVisitor _ -> return GuestPlan, Lifetime
+                    | Some(sessionId, expiresAt) -> PassPlan, PassPeriod sessionId, Some expiresAt
+                    | None -> FreePlan, Lifetime, None
+            | GuestVisitor _ -> return GuestPlan, Lifetime, None
         }
 
     let counters (ctx: HttpContext) (identity: RequestIdentity) period : CreditCounter list =
@@ -92,7 +94,7 @@ type CreditService(store: CreditStore, options: IdentityOptions) =
     member _.GetStatus(ctx: HttpContext, cancellationToken: CancellationToken) : Task<CreditStatus> =
         task {
             let identity = Identity.resolve options ctx
-            let! plan, period = quota ctx identity cancellationToken
+            let! plan, period, passExpiresAt = quota ctx identity cancellationToken
             let! used =
                 if isUnlimited plan then Task.FromResult(0)
                 else store.CountUsage(counters ctx identity period, cancellationToken)
@@ -103,7 +105,8 @@ type CreditService(store: CreditStore, options: IdentityOptions) =
                   Total = total
                   Plan = plan
                   IsAuthenticated = isAuthenticated identity
-                  FreeAccountTotal = CreditPlan.freeAccountTotal }
+                  FreeAccountTotal = CreditPlan.freeAccountTotal
+                  PassExpiresAt = passExpiresAt }
         }
 
     member _.TrySpend
@@ -111,7 +114,7 @@ type CreditService(store: CreditStore, options: IdentityOptions) =
         : Task<CreditSpendResult> =
         task {
             let identity = Identity.resolve options ctx
-            let! plan, period = quota ctx identity cancellationToken
+            let! plan, period, _ = quota ctx identity cancellationToken
 
             if isUnlimited plan then
                 return SpendRecorded(OperationId.create ())

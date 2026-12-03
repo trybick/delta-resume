@@ -142,7 +142,8 @@ type CreditStatusDto =
       Total: int
       Plan: string
       IsAuthenticated: bool
-      FreeAccountTotal: int }
+      FreeAccountTotal: int
+      PassExpiresAt: DateTimeOffset option }
 
 module Mapping =
     let toCreditStatusDto (status: CreditStatus) : CreditStatusDto =
@@ -150,7 +151,8 @@ module Mapping =
           Total = status.Total
           Plan = CreditPlan.toString status.Plan
           IsAuthenticated = status.IsAuthenticated
-          FreeAccountTotal = status.FreeAccountTotal }
+          FreeAccountTotal = status.FreeAccountTotal
+          PassExpiresAt = status.PassExpiresAt }
 
     let toChangeDto (change: BulletChange) : BulletChangeDto =
         let (ChangeId id) = change.Id

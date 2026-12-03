@@ -59,13 +59,13 @@ module PassHandlers =
                     return! unavailable next ctx
             }
 
-    let private parseClientId (ctx: HttpContext) =
+    let private parseAnalytics (ctx: HttpContext) =
         task {
             let bodyDetection = ctx.Features.Get<IHttpRequestBodyDetectionFeature>()
 
             if ctx.Request.ContentLength = Nullable 0L
                || (not (isNull bodyDetection) && not bodyDetection.CanHaveBody) then
-                return Ok None
+                return Ok { ClientId = None; SessionId = None }
             else
                 try
                     use! body = JsonDocument.ParseAsync(ctx.Request.Body, cancellationToken = ctx.RequestAborted)
@@ -73,21 +73,46 @@ module PassHandlers =
                     if body.RootElement.ValueKind <> JsonValueKind.Object then
                         return Error()
                     else
-                        match body.RootElement.TryGetProperty "clientId" with
-                        | true, id when id.ValueKind = JsonValueKind.String ->
-                            return Ok(StripePass.analyticsClientId (id.GetString()))
-                        | _ -> return Ok None
+                        let read (name: string) parse =
+                            match body.RootElement.TryGetProperty name with
+                            | true, id when id.ValueKind = JsonValueKind.String -> parse (id.GetString())
+                            | _ -> None
+
+                        return
+                            Ok
+                                { ClientId = read "clientId" StripePass.analyticsClientId
+                                  SessionId = read "sessionId" StripePass.analyticsSessionId }
                 with :? JsonException ->
                     return Error()
         }
 
-    let private checkoutAttempt (ctx: HttpContext) =
-        let key = ctx.Request.Headers["Idempotency-Key"]
+    let private tryDeliverAnalytics (store: PostgresPassStore) (analytics: PassAnalyticsClient) sessionId ct =
+        task {
+            if analytics.Enabled then
+                try
+                    do! store.DeliverPurchase(sessionId, (fun saved -> analytics.SendPurchase(saved, ct)), ct)
+                with _ ->
+                    ()
+        }
 
-        match key.Count, Guid.TryParseExact(key.ToString(), "D") with
-        | 0, _ -> Some(Guid.NewGuid())
-        | 1, (true, attemptId) -> Some attemptId
-        | _ -> None
+    let private fulfill
+        (ctx: HttpContext)
+        (store: PostgresPassStore)
+        (analytics: PassAnalyticsClient)
+        (purchase: PassPurchase)
+        ct
+        =
+        task {
+            let! registered = store.Grant(purchase, ct)
+
+            if not registered then
+                do! store.RecordMismatch(purchase.SessionId, Some purchase.UserId, "unregistered_or_mismatched_account", ct)
+                logError ctx "Pass webhook did not match a registered checkout" (Exception "unregistered_pass_session")
+                return false
+            else
+                do! tryDeliverAnalytics store analytics purchase.SessionId ct
+                return true
+        }
 
     let checkout: HttpHandler =
         fun next ctx ->
@@ -97,41 +122,32 @@ module PassHandlers =
 
                 match identity with
                 | GuestVisitor _ -> return! unauthorized next ctx
-                | AuthenticatedUser(_, ProPlan) -> return! conflict next ctx
-                | AuthenticatedUser(userId, _) ->
+                | AuthenticatedUser(userId, plan) ->
                     let store = ctx.RequestServices.GetRequiredService<PostgresPassStore>()
                     let stripe = ctx.RequestServices.GetRequiredService<StripePassClient>()
+                    let analytics = ctx.RequestServices.GetRequiredService<PassAnalyticsClient>()
                     try
-                        let! clientId = parseClientId ctx
-
-                        match checkoutAttempt ctx, clientId with
-                        | Some attemptId, Ok clientId ->
-                            // Register a created Stripe session even if the browser disconnects.
+                        match! parseAnalytics ctx with
+                        | Error _ -> return! invalidRequest next ctx
+                        | Ok attribution ->
                             use timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30.))
                             let ct = timeout.Token
-                            let start previous =
-                                task {
-                                    let! existing =
-                                        match previous with
-                                        | Some sessionId -> stripe.ResumeCheckout(sessionId, ct)
-                                        | None -> Task.FromResult(None)
 
-                                    match existing with
-                                    | Some result -> return result, None
-                                    | None ->
-                                        match! stripe.GetOffer(ct) with
-                                        | None -> return CheckoutUnavailable, None
-                                        | Some _ ->
-                                            match! stripe.CreateCheckout(userId, clientId, attemptId, ct) with
-                                            | Some(sessionId, url) -> return CheckoutReady url, Some sessionId
-                                            | None -> return CheckoutUnavailable, None
-                                }
-                            match! store.OpenCheckout(userId, start, ct) with
-                            | CheckoutReady url -> return! json {| Url = url |} next ctx
-                            | CheckoutBlocked -> return! conflict next ctx
-                            | CheckoutPending -> return! pending next ctx
-                            | CheckoutUnavailable -> return! notFound next ctx
-                        | _ -> return! invalidRequest next ctx
+                            match! stripe.GetOffer(ct) with
+                            | None when plan = ProPlan -> return! conflict next ctx
+                            | None -> return! notFound next ctx
+                            | Some(amount, _) ->
+                                let quote = { PriceId = stripe.PriceId; AmountMinor = amount }
+                                let ops =
+                                    { Inspect = fun sessionId -> stripe.InspectCheckout(sessionId, ct)
+                                      Create = fun attemptId -> stripe.CreateCheckout(userId, attribution, attemptId, ct)
+                                      Expire = fun sessionId -> stripe.ExpireCheckout(sessionId, ct) }
+
+                                match! store.OpenCheckout(userId, (plan = ProPlan), quote, attribution, ops, ct) with
+                                | CheckoutReady url -> return! json {| Url = url |} next ctx
+                                | CheckoutBlocked -> return! conflict next ctx
+                                | CheckoutPending -> return! pending next ctx
+                                | CheckoutUnavailable -> return! notFound next ctx
                     with ex when not ctx.RequestAborted.IsCancellationRequested && not (ex :? BadHttpRequestException) ->
                         logError ctx "Failed to create a Stripe pass checkout" ex
                         return! unavailable next ctx
@@ -153,10 +169,27 @@ module PassHandlers =
                         let store = ctx.RequestServices.GetRequiredService<PostgresPassStore>()
 
                         try
-                            match! store.FindPurchase(sessionId[0], userId, ctx.RequestAborted) with
-                            | None -> return! notFound next ctx
+                            let stripe = ctx.RequestServices.GetRequiredService<StripePassClient>()
+                            let analytics = ctx.RequestServices.GetRequiredService<PassAnalyticsClient>()
+                            let ct = ctx.RequestAborted
+                            let respond purchase =
+                                json {| ExpiresAt = PassPurchase.expiresAt purchase |} next ctx
+
+                            match! store.FindPurchase(sessionId[0], userId, ct) with
                             | Some purchase ->
-                                return! json {| ExpiresAt = PassPurchase.expiresAt purchase |} next ctx
+                                do! tryDeliverAnalytics store analytics purchase.SessionId ct
+                                return! respond purchase
+                            | None ->
+                                let! registered = store.IsRegisteredSession(userId, sessionId[0], ct)
+
+                                if not registered then
+                                    return! notFound next ctx
+                                else
+                                    match! stripe.InspectCheckout(sessionId[0], ct) with
+                                    | ViewPaid purchase when purchase.UserId = userId ->
+                                        let! granted = fulfill ctx store analytics purchase ct
+                                        if granted then return! respond purchase else return! notFound next ctx
+                                    | _ -> return! notFound next ctx
                         with ex when not ctx.RequestAborted.IsCancellationRequested ->
                             logError ctx "Failed to look up a pass purchase" ex
                             return! unavailable next ctx
@@ -188,13 +221,7 @@ module PassHandlers =
                             let analytics = ctx.RequestServices.GetRequiredService<PassAnalyticsClient>()
 
                             try
-                                // Access is durable before analytics; delivery failures prompt a Stripe
-                                // retry of this same purchase, without extending the entitlement.
-                                let! registered = store.Grant(purchase, ct)
-
-                                if registered && analytics.Enabled then
-                                    do! store.DeliverPurchase(purchase.SessionId, (fun saved -> analytics.SendPurchase(saved, ct)), ct)
-
+                                let! _ = fulfill ctx store analytics purchase ct
                                 return! setStatusCode StatusCodes.Status204NoContent next ctx
                             with ex when not ct.IsCancellationRequested ->
                                 logError ctx "Failed to process a Stripe pass webhook" ex

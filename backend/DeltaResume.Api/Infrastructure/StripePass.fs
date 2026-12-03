@@ -12,6 +12,7 @@ open System.Text
 open System.Text.Json
 open System.Text.RegularExpressions
 open System.Threading
+open System.Threading.Tasks
 open DeltaResume.Application
 
 type StripePassOptions =
@@ -22,6 +23,58 @@ type StripePassOptions =
 type PassAnalyticsOptions =
     { MeasurementId: string
       ApiSecret: string }
+
+type PassEnvironment =
+    { Selling: StripePassOptions option
+      StripeSecret: string option
+      WebhookSecret: string option
+      Analytics: PassAnalyticsOptions option
+      Warnings: string list }
+
+module PassConfiguration =
+    let fromValues (read: string -> string option) : PassEnvironment =
+        let tryOrigin value =
+            match Uri.TryCreate(value, UriKind.Absolute) with
+            | true, origin when
+                (origin.Scheme = Uri.UriSchemeHttps || (origin.Scheme = Uri.UriSchemeHttp && origin.IsLoopback))
+                && origin.AbsolutePath = "/"
+                && origin.Query = ""
+                && origin.Fragment = ""
+                && origin.UserInfo = "" -> Some origin
+            | _ -> None
+
+        let key = read "STRIPE_SECRET_KEY"
+        let priceId = read "STRIPE_PASS_PRICE_ID"
+        let origin = read "PASS_APP_ORIGIN"
+        let webhook = read "STRIPE_PASS_WEBHOOK_SECRET"
+        let measurement = read "GA4_MEASUREMENT_ID"
+        let apiSecret = read "GA4_API_SECRET"
+
+        let selling, sellingWarnings =
+            match key, priceId, origin with
+            | None, None, None -> None, []
+            | Some secret, Some price, Some rawOrigin ->
+                match tryOrigin rawOrigin with
+                | Some appOrigin ->
+                    Some { SecretKey = secret; PriceId = price; AppOrigin = appOrigin }, []
+                | None -> None, [ "PASS_APP_ORIGIN must be an HTTPS origin (or a loopback HTTP origin); pass sales are off." ]
+            | _ ->
+                None,
+                [ "Pass sales require STRIPE_SECRET_KEY, STRIPE_PASS_PRICE_ID, and PASS_APP_ORIGIN together; existing routes stay up." ]
+
+        let analytics, analyticsWarnings =
+            match measurement, apiSecret with
+            | None, None -> None, []
+            | Some id, Some secret -> Some { MeasurementId = id; ApiSecret = secret }, []
+            | _ ->
+                None,
+                [ "Pass analytics requires both GA4_MEASUREMENT_ID and GA4_API_SECRET; purchases still charge." ]
+
+        { Selling = selling
+          StripeSecret = key
+          WebhookSecret = webhook
+          Analytics = analytics
+          Warnings = sellingWarnings @ analyticsWarnings }
 
 module private ProviderJson =
     let property name (value: JsonElement) =
@@ -68,15 +121,25 @@ module StripePass =
     [<Literal>]
     let private AnalyticsClientKey = "analytics_client_id"
 
+    [<Literal>]
+    let private AnalyticsSessionKey = "analytics_session_id"
+
     let private signatureTolerance = TimeSpan.FromMinutes 5.0
     let private sessionPattern = Regex(@"\Acs_(?:test|live)_[A-Za-z0-9]{1,240}\z", RegexOptions.CultureInvariant)
     let private clientIdPattern = Regex(@"\A[0-9]{1,20}\.[0-9]{1,20}\z", RegexOptions.CultureInvariant)
+    let private gaSessionPattern = Regex(@"\A[0-9]{1,20}\z", RegexOptions.CultureInvariant)
 
     let isSessionId (value: string) =
         not (isNull value) && value.Length <= 248 && sessionPattern.IsMatch value
 
     let analyticsClientId (value: string) =
         if not (isNull value) && value.Length <= 41 && clientIdPattern.IsMatch value then
+            Some value
+        else
+            None
+
+    let analyticsSessionId (value: string) =
+        if not (isNull value) && value.Length <= 20 && gaSessionPattern.IsMatch value then
             Some value
         else
             None
@@ -122,6 +185,68 @@ module StripePass =
             && field[0].ValueKind = JsonValueKind.String
             && field[0].GetString() = "card")
 
+    let paidPurchase (now: DateTimeOffset) (session: JsonElement) =
+        let metadata = ProviderJson.property "metadata" session
+
+        if Option.bind (ProviderJson.string MarkerKey) metadata <> Some Marker then
+            None
+        elif ProviderJson.string "object" session <> Some "checkout.session"
+             || ProviderJson.string "mode" session <> Some "payment"
+             || ProviderJson.string "status" session <> Some "complete"
+             || not (onlyCard session) then
+            None
+        elif ProviderJson.string "payment_status" session <> Some "paid" then
+            None
+        else
+            match
+                ProviderJson.string "id" session,
+                Option.bind (ProviderJson.string UserKey) metadata,
+                ProviderJson.integer "amount_total" session,
+                ProviderJson.string "currency" session,
+                ProviderJson.integer "created" session
+            with
+            | Some sessionId, Some userId, Some amount, Some "usd", Some created when
+                isSessionId sessionId
+                && not (String.IsNullOrWhiteSpace userId)
+                && userId.Length <= 500
+                && amount > 0L
+                && created > 0L
+                && created <= (now + signatureTolerance).ToUnixTimeSeconds() ->
+                Some
+                    { SessionId = sessionId
+                      UserId = userId
+                      PurchasedAt = DateTimeOffset.FromUnixTimeSeconds created
+                      AmountMinor = amount
+                      Currency = "USD"
+                      AnalyticsClientId =
+                        metadata
+                        |> Option.bind (ProviderJson.string AnalyticsClientKey)
+                        |> Option.bind analyticsClientId
+                      AnalyticsSessionId =
+                        metadata
+                        |> Option.bind (ProviderJson.string AnalyticsSessionKey)
+                        |> Option.bind analyticsSessionId }
+            | _ -> None
+
+    let checkoutView (now: DateTimeOffset) (session: JsonElement) =
+        match ProviderJson.string "status" session with
+        | Some "open" ->
+            ProviderJson.string "url" session
+            |> Option.bind (fun url ->
+                match Uri.TryCreate(url, UriKind.Absolute) with
+                | true, uri when
+                    uri.Scheme = Uri.UriSchemeHttps && uri.IsDefaultPort && uri.UserInfo = ""
+                    && uri.Host = "checkout.stripe.com" -> Some(ViewOpen url)
+                | _ -> None)
+            |> Option.defaultValue ViewGone
+        | Some "complete" when ProviderJson.string "payment_status" session = Some "unpaid" -> ViewPendingPayment
+        | Some "complete" ->
+            match paidPurchase now session with
+            | Some purchase -> ViewPaid purchase
+            | None -> ViewGone
+        | Some "expired" -> ViewGone
+        | _ -> ViewGone
+
     let readWebhook (now: DateTimeOffset) (secret: string) (signature: string) (body: byte array) =
         if not (isFreshSignature now secret signature body) then
             Invalid
@@ -141,45 +266,16 @@ module StripePass =
 
                         if Option.bind (ProviderJson.string MarkerKey) metadata <> Some Marker then
                             Ignore
-                        elif ProviderJson.string "object" session <> Some "checkout.session"
-                             || ProviderJson.string "mode" session <> Some "payment"
-                             || ProviderJson.string "status" session <> Some "complete"
-                             || not (onlyCard session) then
-                            Invalid
                         elif ProviderJson.string "payment_status" session = Some "unpaid" then
                             Ignore
-                        elif ProviderJson.string "payment_status" session <> Some "paid" then
-                            Invalid
                         else
-                            match
-                                ProviderJson.string "id" session,
-                                Option.bind (ProviderJson.string UserKey) metadata,
-                                ProviderJson.integer "amount_total" session,
-                                ProviderJson.string "currency" session,
-                                ProviderJson.integer "created" event
-                            with
-                            | Some sessionId, Some userId, Some amount, Some "usd", Some created when
-                                isSessionId sessionId
-                                && not (String.IsNullOrWhiteSpace userId)
-                                && userId.Length <= 500
-                                && amount > 0L
-                                && created > 0L
-                                && created <= (now + signatureTolerance).ToUnixTimeSeconds() ->
-                                Paid
-                                    { SessionId = sessionId
-                                      UserId = userId
-                                      PurchasedAt = DateTimeOffset.FromUnixTimeSeconds created
-                                      AmountMinor = amount
-                                      Currency = "USD"
-                                      AnalyticsClientId =
-                                        metadata
-                                        |> Option.bind (ProviderJson.string AnalyticsClientKey)
-                                        |> Option.bind analyticsClientId }
-                            | _ -> Invalid
+                            match paidPurchase now session with
+                            | Some purchase -> Paid purchase
+                            | None -> Invalid
             with :? JsonException ->
                 Invalid
 
-    let checkoutFields (options: StripePassOptions) userId clientId =
+    let checkoutFields (options: StripePassOptions) userId (analytics: PassAnalyticsIds) =
         let origin = options.AppOrigin.GetLeftPart UriPartial.Authority
 
         [ "mode", "payment"
@@ -188,22 +284,32 @@ module StripePass =
           "payment_method_types[0]", "card"
           "line_items[0][price]", options.PriceId
           "line_items[0][quantity]", "1"
+          "client_reference_id", userId
           "success_url", origin + "/app?pass_session={CHECKOUT_SESSION_ID}"
           "cancel_url", origin + "/app?pass_cancel=1"
           $"metadata[{MarkerKey}]", Marker
           $"metadata[{UserKey}]", userId
-          match clientId with
+          match analytics.ClientId with
           | Some id -> $"metadata[{AnalyticsClientKey}]", id
+          | None -> ()
+          match analytics.SessionId with
+          | Some id -> $"metadata[{AnalyticsSessionKey}]", id
           | None -> () ]
 
     let idempotencyKey (userId: string) (attemptId: Guid) =
         SHA256.HashData(Encoding.UTF8.GetBytes($"pass:{attemptId:N}:{userId}"))
         |> Convert.ToHexString
 
-type StripePassClient(httpClientFactory: IHttpClientFactory, options: StripePassOptions option) =
-    let configure (config: StripePassOptions) (request: HttpRequestMessage) =
-        request.Headers.Authorization <- AuthenticationHeaderValue("Bearer", config.SecretKey)
-        request.Headers.Add("Stripe-Version", "2025-06-30.basil")
+type StripePassClient
+    (httpClientFactory: IHttpClientFactory, options: StripePassOptions option, apiKey: string option) =
+    let secret = options |> Option.map _.SecretKey |> Option.orElse apiKey
+
+    let configure (request: HttpRequestMessage) =
+        match secret with
+        | None -> ()
+        | Some key ->
+            request.Headers.Authorization <- AuthenticationHeaderValue("Bearer", key)
+            request.Headers.Add("Stripe-Version", "2025-06-30.basil")
 
     let checkoutUrl session =
         ProviderJson.string "url" session
@@ -214,6 +320,8 @@ type StripePassClient(httpClientFactory: IHttpClientFactory, options: StripePass
                 && uri.Host = "checkout.stripe.com" -> Some url
             | _ -> None)
 
+    member _.PriceId = options |> Option.map _.PriceId |> Option.defaultValue ""
+
     member _.GetOffer(ct: CancellationToken) =
         task {
             match options with
@@ -221,7 +329,7 @@ type StripePassClient(httpClientFactory: IHttpClientFactory, options: StripePass
             | Some config ->
                 use client = httpClientFactory.CreateClient("stripe-pass")
                 use request = new HttpRequestMessage(HttpMethod.Get, "prices/" + Uri.EscapeDataString config.PriceId)
-                configure config request
+                configure request
                 use! response = client.SendAsync(request, ct)
 
                 if response.StatusCode = HttpStatusCode.NotFound then
@@ -245,7 +353,7 @@ type StripePassClient(httpClientFactory: IHttpClientFactory, options: StripePass
                     | _ -> return None
         }
 
-    member _.CreateCheckout(userId: string, clientId: string option, attemptId: Guid, ct: CancellationToken) =
+    member _.CreateCheckout(userId: string, analytics: PassAnalyticsIds, attemptId: Guid, ct: CancellationToken) =
         task {
             match options with
             | None -> return None
@@ -253,61 +361,67 @@ type StripePassClient(httpClientFactory: IHttpClientFactory, options: StripePass
                 use client = httpClientFactory.CreateClient("stripe-pass")
                 let key = StripePass.idempotencyKey userId attemptId
 
-                let send () =
-                    task {
-                        use request = new HttpRequestMessage(HttpMethod.Post, "checkout/sessions")
-                        configure config request
-                        request.Headers.Add("Idempotency-Key", key)
+                use request = new HttpRequestMessage(HttpMethod.Post, "checkout/sessions")
+                configure request
+                request.Headers.Add("Idempotency-Key", key)
 
-                        request.Content <-
-                            new FormUrlEncodedContent(
-                                StripePass.checkoutFields config userId clientId
-                                |> Seq.map System.Collections.Generic.KeyValuePair<string, string>
-                            )
+                request.Content <-
+                    new FormUrlEncodedContent(
+                        StripePass.checkoutFields config userId analytics
+                        |> Seq.map System.Collections.Generic.KeyValuePair<string, string>
+                    )
 
-                        use! response = client.SendAsync(request, ct)
-                        response.EnsureSuccessStatusCode() |> ignore
-                        use! body = response.Content.ReadAsStreamAsync(ct)
-                        use! document = JsonDocument.ParseAsync(body, cancellationToken = ct)
+                use! response = client.SendAsync(request, ct)
 
-                        match ProviderJson.string "id" document.RootElement, checkoutUrl document.RootElement with
-                        | Some sessionId, Some url when StripePass.isSessionId sessionId -> return sessionId, url
-                        | _ -> return raise (InvalidOperationException("Stripe returned an invalid checkout session."))
-                    }
+                if not response.IsSuccessStatusCode then
+                    // Cached 500s must not be retried with this key; the store mints a new attempt.
+                    return None
+                else
+                    use! body = response.Content.ReadAsStreamAsync(ct)
+                    use! document = JsonDocument.ParseAsync(body, cancellationToken = ct)
 
-                let! session =
-                    task {
-                        try
-                            return! send ()
-                        with
-                        | :? HttpRequestException as ex when not ex.StatusCode.HasValue || int ex.StatusCode.Value >= 500 ->
-                            return! send ()
-                        | :? OperationCanceledException when not ct.IsCancellationRequested ->
-                            return! send ()
-                    }
-
-                return Some session
+                    match ProviderJson.string "id" document.RootElement, checkoutUrl document.RootElement with
+                    | Some sessionId, Some url when StripePass.isSessionId sessionId -> return Some(sessionId, url)
+                    | _ -> return None
         }
 
-    member _.ResumeCheckout(sessionId: string, ct: CancellationToken) =
+    member _.InspectCheckout(sessionId: string, ct: CancellationToken) =
         task {
-            match options with
-            | None -> return Some CheckoutUnavailable
-            | Some config ->
+            match secret with
+            | None -> return ViewGone
+            | Some _ ->
                 use client = httpClientFactory.CreateClient("stripe-pass")
                 use request = new HttpRequestMessage(HttpMethod.Get, "checkout/sessions/" + Uri.EscapeDataString sessionId)
-                configure config request
+                configure request
                 use! response = client.SendAsync(request, ct)
-                response.EnsureSuccessStatusCode() |> ignore
-                use! body = response.Content.ReadAsStreamAsync(ct)
-                use! document = JsonDocument.ParseAsync(body, cancellationToken = ct)
-                let session = document.RootElement
 
-                match ProviderJson.string "status" session, checkoutUrl session with
-                | Some "open", Some url -> return Some(CheckoutReady url)
-                | Some "complete", _ -> return Some CheckoutPending
-                | Some "expired", _ -> return None
-                | _ -> return raise (InvalidOperationException("Stripe returned an unexpected checkout status."))
+                if response.StatusCode = HttpStatusCode.NotFound then
+                    return ViewGone
+                else
+                    response.EnsureSuccessStatusCode() |> ignore
+                    use! body = response.Content.ReadAsStreamAsync(ct)
+                    use! document = JsonDocument.ParseAsync(body, cancellationToken = ct)
+                    return StripePass.checkoutView DateTimeOffset.UtcNow document.RootElement
+        }
+
+    member _.ExpireCheckout(sessionId: string, ct: CancellationToken) =
+        task {
+            match secret with
+            | None -> return ()
+            | Some _ ->
+                use client = httpClientFactory.CreateClient("stripe-pass")
+                use request =
+                    new HttpRequestMessage(
+                        HttpMethod.Post,
+                        "checkout/sessions/" + Uri.EscapeDataString sessionId + "/expire"
+                    )
+                configure request
+                use! response = client.SendAsync(request, ct)
+
+                if response.IsSuccessStatusCode || response.StatusCode = HttpStatusCode.BadRequest then
+                    return ()
+                else
+                    response.EnsureSuccessStatusCode() |> ignore
         }
 
 type PassAnalyticsClient
@@ -332,18 +446,34 @@ type PassAnalyticsClient
                 let path = $"mp/collect?measurement_id={measurementId}&api_secret={apiSecret}"
                 let value = decimal purchase.AmountMinor / 100M
 
+                let attributed =
+                    (purchase.AnalyticsClientId |> Option.bind StripePass.analyticsClientId),
+                    (purchase.AnalyticsSessionId |> Option.bind StripePass.analyticsSessionId)
+
+                let clientId, sessionId, unattributed =
+                    match attributed with
+                    | Some clientId, Some sessionId -> clientId, Some sessionId, false
+                    | Some clientId, None -> clientId, None, true
+                    | _ -> fallbackClientId purchase.SessionId, None, true
+
+                let timestamp = purchase.PurchasedAt.ToUnixTimeMilliseconds() * 1000L
+                let timestampValid =
+                    let age = DateTimeOffset.UtcNow - purchase.PurchasedAt
+                    age >= TimeSpan.Zero && age <= TimeSpan.FromHours 72.0
+
                 use content =
                     JsonContent.Create(
-                        {| client_id =
-                            purchase.AnalyticsClientId
-                            |> Option.bind StripePass.analyticsClientId
-                            |> Option.defaultWith (fun () -> fallbackClientId purchase.SessionId)
+                        {| client_id = clientId
+                           timestamp_micros = if timestampValid then Nullable timestamp else Nullable()
                            events =
                             [| {| name = "purchase"
                                   ``params`` =
                                    {| transaction_id = purchase.SessionId
                                       currency = purchase.Currency.ToUpperInvariant()
                                       value = value
+                                      engagement_time_msec = 1
+                                      session_id = sessionId |> Option.toObj
+                                      unattributed = unattributed
                                       items =
                                        [| {| item_id = "delta_resume_30_day_pass"
                                              item_name = "30-Day Pass"

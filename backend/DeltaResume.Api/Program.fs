@@ -2,6 +2,7 @@
 
 open System
 open System.Net.Http
+open System.Threading.Tasks
 open System.Text.Json
 open System.Text.Json.Serialization
 open Giraffe
@@ -62,39 +63,12 @@ module private Database =
         |> Option.map normalizeConnectionString
         |> Option.defaultValue "Host=localhost;Database=deltaresume"
 
-module private PassConfiguration =
+module private EnvironmentValues =
     let read name =
         Environment.GetEnvironmentVariable(name)
         |> Option.ofObj
         |> Option.filter (String.IsNullOrWhiteSpace >> not)
         |> Option.map (fun value -> value.Trim())
-
-    let signingSecret () = read "STRIPE_PASS_WEBHOOK_SECRET"
-
-    let stripe (webhookSecret: string option) =
-        match read "STRIPE_SECRET_KEY", read "STRIPE_PASS_PRICE_ID", read "PASS_APP_ORIGIN", webhookSecret with
-        | None, None, None, _ -> None
-        | Some key, Some priceId, Some appOrigin, Some _ ->
-            match Uri.TryCreate(appOrigin, UriKind.Absolute) with
-            | true, origin when
-                (origin.Scheme = Uri.UriSchemeHttps || (origin.Scheme = Uri.UriSchemeHttp && origin.IsLoopback))
-                && origin.AbsolutePath = "/"
-                && origin.Query = ""
-                && origin.Fragment = ""
-                && origin.UserInfo = "" ->
-                Some
-                    { SecretKey = key
-                      PriceId = priceId
-                      AppOrigin = origin }
-            | _ -> failwith "PASS_APP_ORIGIN must be an HTTPS origin (or a loopback HTTP origin)."
-        | _ ->
-            failwith "Pass checkout requires STRIPE_SECRET_KEY, STRIPE_PASS_PRICE_ID, PASS_APP_ORIGIN, and STRIPE_PASS_WEBHOOK_SECRET."
-
-    let analytics () =
-        match read "GA4_MEASUREMENT_ID", read "GA4_API_SECRET" with
-        | None, None -> None
-        | Some id, Some secret -> Some { MeasurementId = id; ApiSecret = secret }
-        | _ -> failwith "Pass analytics requires both GA4_MEASUREMENT_ID and GA4_API_SECRET."
 
 [<EntryPoint>]
 let main args =
@@ -163,7 +137,29 @@ let main args =
                 options.Authority <- authority
                 options.MapInboundClaims <- false
                 options.TokenValidationParameters.ValidateAudience <- false
-                options.TokenValidationParameters.ValidIssuer <- authority)
+                options.TokenValidationParameters.ValidIssuer <- authority
+                options.Events <-
+                    JwtBearerEvents(
+                        OnTokenValidated =
+                            fun context ->
+                                let allowed =
+                                    context.HttpContext.RequestServices.GetService<IdentityOptions>()
+                                    |> Option.ofObj
+                                    |> Option.map _.AuthorizedParties
+                                    |> Option.defaultValue []
+
+                                let azp =
+                                    if isNull context.Principal then
+                                        None
+                                    else
+                                        Identity.tryGetAuthorizedParty context.Principal
+
+                                if Identity.authorizedPartyIsAllowed azp allowed then
+                                    Task.CompletedTask
+                                else
+                                    context.Fail("Invalid authorized party")
+                                    Task.CompletedTask
+                    ))
         |> ignore
 
         if clerkSecretKey.IsNone then
@@ -182,12 +178,10 @@ let main args =
         .AddHttpClient("clerk", fun client -> client.Timeout <- TimeSpan.FromSeconds 10.0)
     |> ignore
 
-    let passWebhookSecret = PassConfiguration.signingSecret ()
-    let stripePassOptions = PassConfiguration.stripe passWebhookSecret
-    let passAnalyticsOptions = PassConfiguration.analytics ()
+    let passEnvironment = PassConfiguration.fromValues EnvironmentValues.read
 
-    if stripePassOptions.IsSome && passAnalyticsOptions.IsNone then
-        failwith "Pass checkout requires GA4_MEASUREMENT_ID and GA4_API_SECRET."
+    for warning in passEnvironment.Warnings do
+        eprintfn "Warning: %s" warning
 
     builder.Services
         .AddHttpClient("stripe-pass", fun client ->
@@ -206,13 +200,17 @@ let main args =
         .RemoveAllLoggers()
     |> ignore
 
-    builder.Services.AddSingleton<PassWebhookOptions>({ SigningSecret = passWebhookSecret }) |> ignore
+    builder.Services.AddSingleton<PassWebhookOptions>({ SigningSecret = passEnvironment.WebhookSecret }) |> ignore
     builder.Services.AddSingleton<StripePassClient>(fun provider ->
-        StripePassClient(provider.GetRequiredService<IHttpClientFactory>(), stripePassOptions))
+        StripePassClient(
+            provider.GetRequiredService<IHttpClientFactory>(),
+            passEnvironment.Selling,
+            passEnvironment.StripeSecret
+        ))
     |> ignore
 
     builder.Services.AddSingleton<PassAnalyticsClient>(fun provider ->
-        PassAnalyticsClient(provider.GetRequiredService<IHttpClientFactory>(), passAnalyticsOptions))
+        PassAnalyticsClient(provider.GetRequiredService<IHttpClientFactory>(), passEnvironment.Analytics))
     |> ignore
 
     let jsonOptions =
@@ -264,7 +262,18 @@ let main args =
     builder.Services.AddSingleton<DatabaseHealthCheck>(DatabaseHealthCheck(connectionString))
     |> ignore
 
-    let identityOptions = IdentityOptions.fromEnvironment ()
+    let passOrigin =
+        passEnvironment.Selling
+        |> Option.map (fun selling -> selling.AppOrigin.GetLeftPart UriPartial.Authority)
+
+    let identityOptions =
+        { IdentityOptions.fromEnvironment () with
+            AuthorizedParties =
+                [ yield! corsOrigins
+                  match passOrigin with
+                  | Some origin -> yield origin
+                  | None -> () ]
+                |> List.distinct }
 
     builder.Services.AddSingleton<IdentityOptions>(identityOptions) |> ignore
 
