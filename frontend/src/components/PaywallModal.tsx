@@ -94,12 +94,6 @@ const PaywallModal = ({
     }
   }, [opened, reason, hasProPlan, onClose]);
 
-  useEffect(() => {
-    if (!opened || !isSignedIn) return;
-    if (reason === 'signUp' || reason === 'export') {
-      onClose();
-    }
-  }, [opened, isSignedIn, reason, onClose]);
 
   const extraFreeRuns =
     freeCreditTotal !== null ? extraFreeRunsAfterSignup(freeCreditTotal) : 3;
@@ -200,7 +194,7 @@ const PaywallModal = ({
             </Text>
           </div>
           <ProPlanShowcase
-            onCheckoutOpen={onClose}
+            onCheckoutOpen={() => {}}
             onSubscriptionComplete={handleSubscriptionComplete}
           />
         </Stack>
