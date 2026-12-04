@@ -260,10 +260,19 @@ type PassCreateResult =
     | RetryLater
     | Unavailable
 
+type PassBalance =
+    { Remaining: int
+      Total: int
+      ExpiresAt: DateTimeOffset }
+
+type PassSpendResult =
+    | PassRecorded of OperationId
+    | PassExhausted
+    | NoActivePass
+
 type CreditStore =
-    abstract member FindActivePass:
-        userId: string * now: DateTimeOffset * cancellationToken: CancellationToken ->
-            Task<(string * DateTimeOffset) option>
+    abstract member GetPassBalance:
+        userId: string * now: DateTimeOffset * cancellationToken: CancellationToken -> Task<PassBalance option>
 
     abstract member CountUsage:
         counters: CreditCounter list * cancellationToken: CancellationToken -> Task<int>
@@ -271,6 +280,9 @@ type CreditStore =
     abstract member TryRecordUsage:
         charge: CreditCharge * counters: CreditCounter list * creditLimit: int * cancellationToken: CancellationToken ->
             Task<CreditSpendResult>
+
+    abstract member TryRecordPassUsage:
+        userId: string * charge: CreditCharge * cancellationToken: CancellationToken -> Task<PassSpendResult>
 
     abstract member MarkRefunded:
         operationId: OperationId * cancellationToken: CancellationToken -> Task<unit>
