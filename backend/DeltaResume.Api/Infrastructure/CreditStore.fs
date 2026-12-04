@@ -98,6 +98,42 @@ type PostgresPassStore(connectionString: string) =
                     Some(row.SessionId, PassPurchase.expiresAt (toPurchase row))
         }
 
+    member _.FindAvailable(userId: string, now: DateTimeOffset, ct: CancellationToken) =
+        task {
+            use connection = new NpgsqlConnection(connectionString)
+            let periodPrefix = UsagePeriod.toString (PassPeriod "")
+            let creditLimit = CreditPlan.creditLimit PassPlan
+
+            let! row =
+                connection.QuerySingleOrDefaultAsync<PassPurchaseRow>(
+                    CommandDefinition(
+                        $"
+                        SELECT {columns} FROM pass_purchases p
+                        WHERE p.user_id = @UserId AND p.purchased_at <= @Now AND p.expires_at > @Now
+                          AND (
+                            SELECT COUNT(*)::int FROM credit_usage u
+                            WHERE u.user_id = @UserId
+                              AND u.period = concat(@PeriodPrefix, p.session_id)
+                              AND u.status = @Recorded
+                          ) < @CreditLimit
+                        ORDER BY p.expires_at, p.session_id LIMIT 1
+                        ",
+                        {| UserId = userId
+                           Now = now
+                           PeriodPrefix = periodPrefix
+                           Recorded = CreditUsageStatus.RecordedValue
+                           CreditLimit = creditLimit |},
+                        cancellationToken = ct
+                    )
+                )
+
+            return
+                if isNull (box row) then
+                    None
+                else
+                    Some(row.SessionId, PassPurchase.expiresAt (toPurchase row))
+        }
+
     member _.Grant(purchase: PassPurchase, ct: CancellationToken) =
         task {
             use connection = new NpgsqlConnection(connectionString)
@@ -227,7 +263,14 @@ type PostgresCreditStore(connectionString: string) =
     interface CreditStore with
 
         member _.FindActivePass(userId, now, cancellationToken) =
-            passes.FindActive(userId, now, cancellationToken)
+            task {
+                let! available = passes.FindAvailable(userId, now, cancellationToken)
+
+                if available.IsSome then
+                    return available
+                else
+                    return! passes.FindActive(userId, now, cancellationToken)
+            }
 
         member _.CountUsage(counters: CreditCounter list, cancellationToken: CancellationToken) : Task<int> =
             task {
