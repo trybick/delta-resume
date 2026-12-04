@@ -614,6 +614,36 @@ let main _ =
             | SpendExhausted -> failwith "A refund racing with spend must not reject remaining runs on another pass"
             do! checkPass raceCtx 100 200
 
+            let grantSpendUser = user + "_grantspend"
+            let grantSpendCtx = context grantSpendUser false None
+            do! check grantSpendCtx FreePlan 4
+            use grantSpendLock = new NpgsqlConnection(connection)
+            do! grantSpendLock.OpenAsync(ct)
+            let! grantSpendTxValue = grantSpendLock.BeginTransactionAsync(ct)
+            use grantSpendTx = grantSpendTxValue
+            use grantSpendLockCmd =
+                new NpgsqlCommand("SELECT pg_advisory_xact_lock(hashtextextended(@LockKey, 0))", grantSpendLock, grantSpendTx)
+            grantSpendLockCmd.Parameters.AddWithValue("LockKey", PassSpendLock.key grantSpendUser) |> ignore
+            let! _ = grantSpendLockCmd.ExecuteNonQueryAsync(ct)
+            let grantSpendTask =
+                Task.Run(fun () -> credits.TrySpend(grantSpendCtx, Tailor, None, ct).GetAwaiter().GetResult())
+            do! Task.Delay 400
+            assertEqual false grantSpendTask.IsCompleted
+            let grantedDuringSpend =
+                { purchase with
+                    SessionId = purchase.SessionId + "grantspend"
+                    UserId = grantSpendUser
+                    PurchasedAt = purchase.PurchasedAt.AddMinutes(-10.) }
+            let! grantedWhileSpending = passes.Grant(grantedDuringSpend, ct)
+            assertEqual true grantedWhileSpending
+            do! grantSpendTx.CommitAsync(ct)
+            let! grantSpendResult = grantSpendTask
+            match grantSpendResult with
+            | SpendRecorded _ -> ()
+            | SpendExhausted ->
+                failwith "A grant racing with spend must not report exhaustion when the account has usable credits"
+            do! checkPass grantSpendCtx 99 100
+
             use refuseStripe =
                 { new HttpMessageHandler() with
                     member _.SendAsync(_, _) =
@@ -675,7 +705,7 @@ let main _ =
             let! expiredCheckout = invokePass PassHandlers.checkout createProvider expiredPurchase.UserId false
             assertEqual 200 expiredCheckout
 
-            printfn "Pass checks passed: unique session grant, Charge.created clock, webhook/recovery, repurchase after expiry, ack isolation, config, auth claims, cap, Pro overlap, summed remaining runs, pass spend/refund lock, sales require webhook signer."
+            printfn "Pass checks passed: unique session grant, Charge.created clock, webhook/recovery, repurchase after expiry, ack isolation, config, auth claims, cap, Pro overlap, summed remaining runs, pass spend/refund lock, grant/spend snapshot, sales require webhook signer."
         }
     run.GetAwaiter().GetResult()
     0

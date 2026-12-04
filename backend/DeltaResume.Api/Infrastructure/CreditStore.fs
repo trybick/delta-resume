@@ -33,6 +33,11 @@ type private CreditUsageLockRow =
     { UserId: string
       Period: string }
 
+[<CLIMutable>]
+type private PassSpendSnapshotRow =
+    { SessionId: string
+      AnyActive: bool }
+
 type PostgresPassStore(connectionString: string) =
 
     let columns =
@@ -396,23 +401,39 @@ type PostgresCreditStore(connectionString: string) =
                 use transaction = transactionValue
                 let! _ = acquirePassSpendLock connection transaction userId cancellationToken
 
-                let! sessionId =
-                    connection.QuerySingleOrDefaultAsync<string>(
+                let! snapshot =
+                    connection.QuerySingleAsync<PassSpendSnapshotRow>(
                         CommandDefinition(
                             """
-                            SELECT p.session_id
-                            FROM pass_purchases p
-                            WHERE p.user_id = @UserId
-                              AND p.purchased_at <= clock_timestamp()
-                              AND p.expires_at > clock_timestamp()
-                              AND (
-                                SELECT COUNT(*)::int FROM credit_usage u
-                                WHERE u.user_id = @UserId
-                                  AND u.period = concat(@PeriodPrefix, p.session_id)
-                                  AND u.status = @Recorded
-                              ) < @CreditLimit
-                            ORDER BY p.expires_at, p.session_id
-                            LIMIT 1
+                            WITH now AS (
+                              SELECT clock_timestamp() AS t
+                            ),
+                            active AS (
+                              SELECT
+                                p.session_id,
+                                p.expires_at,
+                                (
+                                  SELECT COUNT(*)::int
+                                  FROM credit_usage u
+                                  WHERE u.user_id = @UserId
+                                    AND u.period = concat(@PeriodPrefix, p.session_id)
+                                    AND u.status = @Recorded
+                                ) AS recorded
+                              FROM pass_purchases p
+                              CROSS JOIN now
+                              WHERE p.user_id = @UserId
+                                AND p.purchased_at <= now.t
+                                AND p.expires_at > now.t
+                            )
+                            SELECT
+                              (
+                                SELECT session_id
+                                FROM active
+                                WHERE recorded < @CreditLimit
+                                ORDER BY expires_at, session_id
+                                LIMIT 1
+                              ) AS "SessionId",
+                              EXISTS (SELECT 1 FROM active) AS "AnyActive"
                             """,
                             {| UserId = userId
                                PeriodPrefix = passPeriodPrefix
@@ -423,29 +444,12 @@ type PostgresCreditStore(connectionString: string) =
                         )
                     )
 
-                if String.IsNullOrEmpty sessionId then
-                    let! anyActive =
-                        connection.ExecuteScalarAsync<bool>(
-                            CommandDefinition(
-                                """
-                                SELECT EXISTS (
-                                    SELECT 1 FROM pass_purchases
-                                    WHERE user_id = @UserId
-                                      AND purchased_at <= clock_timestamp()
-                                      AND expires_at > clock_timestamp()
-                                )
-                                """,
-                                {| UserId = userId |},
-                                transaction,
-                                cancellationToken = cancellationToken
-                            )
-                        )
-
+                if String.IsNullOrEmpty snapshot.SessionId then
                     do! transaction.RollbackAsync(cancellationToken)
-                    return if anyActive then PassExhausted else NoActivePass
+                    return if snapshot.AnyActive then PassExhausted else NoActivePass
                 else
                     let operationId = OperationId.create ()
-                    let period = PassPeriod sessionId
+                    let period = PassPeriod snapshot.SessionId
 
                     let! _ =
                         connection.ExecuteAsync(
