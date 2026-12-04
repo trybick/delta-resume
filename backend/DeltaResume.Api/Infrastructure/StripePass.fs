@@ -20,12 +20,17 @@ type StripePassOptions =
       PriceId: string
       AppOrigin: Uri }
 
+type PassFulfillmentOptions =
+    { SecretKey: string
+      PriceId: string }
+
 type PassAnalyticsOptions =
     { MeasurementId: string
       ApiSecret: string }
 
 type PassEnvironment =
     { Selling: StripePassOptions option
+      Fulfillment: PassFulfillmentOptions option
       StripeSecret: string option
       WebhookSecret: string option
       Analytics: PassAnalyticsOptions option
@@ -50,17 +55,26 @@ module PassConfiguration =
         let measurement = read "GA4_MEASUREMENT_ID"
         let apiSecret = read "GA4_API_SECRET"
 
+        let fulfillment =
+            match key, priceId with
+            | Some secret, Some price -> Some { SecretKey = secret; PriceId = price }
+            | _ -> None
+
         let selling, sellingWarnings =
-            match key, priceId, origin with
-            | None, None, None -> None, []
-            | Some secret, Some price, Some rawOrigin ->
+            match key, priceId, origin, webhook with
+            | None, None, None, _ -> None, []
+            | Some secret, Some price, Some rawOrigin, Some _ ->
                 match tryOrigin rawOrigin with
                 | Some appOrigin ->
                     Some { SecretKey = secret; PriceId = price; AppOrigin = appOrigin }, []
                 | None -> None, [ "PASS_APP_ORIGIN must be an HTTPS origin (or a loopback HTTP origin); pass sales are off." ]
+            | Some _, Some _, Some _, None ->
+                None,
+                [ "Pass sales require STRIPE_PASS_WEBHOOK_SECRET together with STRIPE_SECRET_KEY, STRIPE_PASS_PRICE_ID, and PASS_APP_ORIGIN; existing purchases can still be fulfilled." ]
+            | Some _, Some _, None, _ -> None, []
             | _ ->
                 None,
-                [ "Pass sales require STRIPE_SECRET_KEY, STRIPE_PASS_PRICE_ID, and PASS_APP_ORIGIN together; existing routes stay up." ]
+                [ "Pass sales require STRIPE_SECRET_KEY, STRIPE_PASS_PRICE_ID, PASS_APP_ORIGIN, and STRIPE_PASS_WEBHOOK_SECRET together; existing routes stay up." ]
 
         let analytics, analyticsWarnings =
             match measurement, apiSecret with
@@ -71,6 +85,7 @@ module PassConfiguration =
                 [ "Pass analytics requires both GA4_MEASUREMENT_ID and GA4_API_SECRET; purchases still charge." ]
 
         { Selling = selling
+          Fulfillment = fulfillment
           StripeSecret = key
           WebhookSecret = webhook
           Analytics = analytics
@@ -304,8 +319,11 @@ module StripePass =
         |> Convert.ToHexString
 
 type StripePassClient
-    (httpClientFactory: IHttpClientFactory, options: StripePassOptions option, apiKey: string option) =
-    let secret = options |> Option.map _.SecretKey |> Option.orElse apiKey
+    (httpClientFactory: IHttpClientFactory, options: StripePassOptions option, fulfillment: PassFulfillmentOptions option) =
+    let secret =
+        options
+        |> Option.map _.SecretKey
+        |> Option.orElse (fulfillment |> Option.map _.SecretKey)
 
     let configure (request: HttpRequestMessage) =
         match secret with
@@ -407,10 +425,9 @@ type StripePassClient
 
     member _.InspectPaid(sessionId: string, ct: CancellationToken) =
         task {
-            match secret, options with
-            | None, _
-            | _, None -> return None
-            | Some _, Some config ->
+            match fulfillment with
+            | None -> return None
+            | Some config ->
                 try
                     use client = httpClientFactory.CreateClient("stripe-pass")
                     let path =

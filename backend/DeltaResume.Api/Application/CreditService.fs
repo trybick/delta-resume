@@ -112,21 +112,30 @@ type CreditService(store: CreditStore, options: IdentityOptions) =
     member _.TrySpend
         (ctx: HttpContext, feature: CreditFeature, runId: Guid option, cancellationToken: CancellationToken)
         : Task<CreditSpendResult> =
-        task {
-            let identity = Identity.resolve options ctx
-            let! plan, period, _ = quota ctx identity cancellationToken
+        let identity = Identity.resolve options ctx
 
-            if isUnlimited plan then
-                return SpendRecorded(OperationId.create ())
-            else
-                return!
-                    store.TryRecordUsage(
-                        charge ctx identity plan period feature runId,
-                        counters ctx identity period,
-                        CreditPlan.creditLimit plan,
-                        cancellationToken
-                    )
-        }
+        let rec spend previousSession =
+            task {
+                let! plan, period, _ = quota ctx identity cancellationToken
+
+                if isUnlimited plan then
+                    return SpendRecorded(OperationId.create ())
+                else
+                    let! result =
+                        store.TryRecordUsage(
+                            charge ctx identity plan period feature runId,
+                            counters ctx identity period,
+                            CreditPlan.creditLimit plan,
+                            cancellationToken
+                        )
+
+                    match result, plan, period with
+                    | SpendExhausted, PassPlan, PassPeriod session when previousSession <> Some session ->
+                        return! spend (Some session)
+                    | _ -> return result
+            }
+
+        spend None
 
     member _.Refund(operationId: OperationId, cancellationToken: CancellationToken) : Task<unit> =
         store.MarkRefunded(operationId, cancellationToken)

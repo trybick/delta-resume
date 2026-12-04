@@ -26,6 +26,9 @@ module PassHandlers =
     let private unavailable =
         error StatusCodes.Status503ServiceUnavailable "pass_unavailable" "The pass service is temporarily unavailable."
 
+    let private alreadyEntitled =
+        error StatusCodes.Status409Conflict "already_entitled" "You already have an active plan."
+
     let private logError (ctx: HttpContext) message (ex: exn) =
         // Do not log request/response data or provider exception messages, which may contain secrets.
         ctx.RequestServices.GetRequiredService<ILoggerFactory>().CreateLogger("DeltaResume.Pass")
@@ -77,16 +80,22 @@ module PassHandlers =
 
                 match identity with
                 | GuestVisitor _ -> return! unauthorized next ctx
+                | AuthenticatedUser(_, ProPlan) -> return! alreadyEntitled next ctx
                 | AuthenticatedUser(userId, _) ->
+                    let store = ctx.RequestServices.GetRequiredService<PostgresPassStore>()
                     let stripe = ctx.RequestServices.GetRequiredService<StripePassClient>()
+                    let ct = ctx.RequestAborted
 
                     try
-                        use timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30.))
-                        match! stripe.CreateCheckout(userId, timeout.Token) with
-                        | Created(sessionId, url) -> return! json {| Url = url; SessionId = sessionId |} next ctx
-                        | RetryLater -> return! unavailable next ctx
-                        | Unavailable -> return! notFound next ctx
-                    with ex when not ctx.RequestAborted.IsCancellationRequested && not (ex :? BadHttpRequestException) ->
+                        match! store.FindActive(userId, DateTimeOffset.UtcNow, ct) with
+                        | Some _ -> return! alreadyEntitled next ctx
+                        | None ->
+                            use timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30.))
+                            match! stripe.CreateCheckout(userId, timeout.Token) with
+                            | Created(sessionId, url) -> return! json {| Url = url; SessionId = sessionId |} next ctx
+                            | RetryLater -> return! unavailable next ctx
+                            | Unavailable -> return! notFound next ctx
+                    with ex when not ct.IsCancellationRequested && not (ex :? BadHttpRequestException) ->
                         logError ctx "Failed to create a Stripe pass checkout" ex
                         return! unavailable next ctx
             }

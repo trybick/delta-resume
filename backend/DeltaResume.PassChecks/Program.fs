@@ -47,6 +47,10 @@ let selling =
       PriceId = priceId
       AppOrigin = appOrigin }
 
+let fulfillment =
+    { SecretKey = selling.SecretKey
+      PriceId = selling.PriceId }
+
 let chargeExtra (purchase: PassPurchase) =
     let paid = purchase.PurchasedAt.ToUnixTimeSeconds()
     $""","payment_intent":{{"object":"payment_intent","latest_charge":{{"object":"charge","created":{paid}}}}}"""
@@ -71,14 +75,16 @@ let completedEventJson (purchase: PassPurchase) (eventCreated: DateTimeOffset) =
                        delta_resume_user_id = purchase.UserId |} |} |} |}
     )
 
-let stripeClient (handler: HttpMessageHandler) =
+let stripeClient (handler: HttpMessageHandler) (sellingOptions: StripePassOptions option) (fulfillmentOptions: PassFulfillmentOptions option) =
     StripePassClient(
         { new IHttpClientFactory with
             member _.CreateClient(_) =
                 new HttpClient(handler, false, BaseAddress = Uri("https://api.stripe.com/v1/")) },
-        Some selling,
-        Some "sk_test_pass"
+        sellingOptions,
+        fulfillmentOptions
     )
+
+let paidStripeClient handler = stripeClient handler (Some selling) (Some fulfillment)
 
 let webhookServices (store: PostgresPassStore) (stripeHandler: HttpMessageHandler) (analyticsHandler: HttpMessageHandler) =
     let factory =
@@ -94,7 +100,7 @@ let webhookServices (store: PostgresPassStore) (stripeHandler: HttpMessageHandle
     services.AddLogging() |> ignore
     services.AddSingleton<PostgresPassStore>(store) |> ignore
     services.AddSingleton<PassWebhookOptions>({ SigningSecret = Some webhookSecret }) |> ignore
-    services.AddSingleton<StripePassClient>(StripePassClient(factory, Some selling, Some "sk_test_pass")) |> ignore
+    services.AddSingleton<StripePassClient>(StripePassClient(factory, Some selling, Some fulfillment)) |> ignore
     services.AddSingleton<PassAnalyticsClient>(
         PassAnalyticsClient(factory, Some { MeasurementId = "G-TEST"; ApiSecret = "local-analytics-test" })
     )
@@ -110,6 +116,41 @@ let postWebhook (provider: IServiceProvider) (body: byte array) (signature: stri
         ctx.Response.Body <- responseBody
         ctx.Request.Headers["Stripe-Signature"] <- StringValues(signature: string)
         let! _ = PassHandlers.webhook (Some >> Task.FromResult) ctx
+        return ctx.Response.StatusCode
+    }
+
+let passHandlerServices
+    (store: PostgresPassStore)
+    (stripeHandler: HttpMessageHandler)
+    (sellingOptions: StripePassOptions option)
+    (fulfillmentOptions: PassFulfillmentOptions option)
+    =
+    let factory =
+        { new IHttpClientFactory with
+            member _.CreateClient(_) =
+                new HttpClient(stripeHandler, false, BaseAddress = Uri("https://api.stripe.com/v1/")) }
+
+    let services = ServiceCollection()
+    services.AddGiraffe() |> ignore
+    services.AddLogging() |> ignore
+    services.AddSingleton<PostgresPassStore>(store) |> ignore
+    services.AddSingleton<IdentityOptions>(
+        { IpHashSalt = "disposable-pass-checks"
+          TrustForwardedHeaders = false
+          UnlimitedGuestCredits = false
+          AuthorizedParties = [ "https://deltaresume.com" ] }
+    )
+    |> ignore
+    services.AddSingleton<StripePassClient>(StripePassClient(factory, sellingOptions, fulfillmentOptions)) |> ignore
+    services.BuildServiceProvider()
+
+let invokePass handler (provider: IServiceProvider) userId pro =
+    task {
+        let ctx = DefaultHttpContext(RequestServices = provider)
+        ctx.User <- (context userId pro None).User
+        use responseBody = new MemoryStream()
+        ctx.Response.Body <- responseBody
+        let! _ = handler (Some >> Task.FromResult) ctx
         return ctx.Response.StatusCode
     }
 
@@ -144,18 +185,36 @@ let main _ =
     assertEqual None partialGa.Analytics
     assertEqual true (partialGa.Warnings.Length > 0)
 
-    let sellingNoGa =
+    let sellingNoWebhook =
         envFrom
             [ "STRIPE_SECRET_KEY", "sk_test_x"
               "STRIPE_PASS_PRICE_ID", "price_pass"
               "PASS_APP_ORIGIN", "https://deltaresume.com" ]
-    assertEqual true sellingNoGa.Selling.IsSome
-    assertEqual None sellingNoGa.Analytics
-    assertEqual [] sellingNoGa.Warnings
+    assertEqual None sellingNoWebhook.Selling
+    assertEqual true sellingNoWebhook.Fulfillment.IsSome
+    assertEqual None sellingNoWebhook.Analytics
+    assertEqual true (sellingNoWebhook.Warnings.Length > 0)
+
+    let sellingReady =
+        envFrom
+            [ "STRIPE_SECRET_KEY", "sk_test_x"
+              "STRIPE_PASS_PRICE_ID", "price_pass"
+              "PASS_APP_ORIGIN", "https://deltaresume.com"
+              "STRIPE_PASS_WEBHOOK_SECRET", "whsec_x" ]
+    assertEqual true sellingReady.Selling.IsSome
+    assertEqual true sellingReady.Fulfillment.IsSome
+    assertEqual [] sellingReady.Warnings
+
+    let fulfillPrice =
+        envFrom [ "STRIPE_SECRET_KEY", "sk_test_x"; "STRIPE_PASS_PRICE_ID", "price_pass" ]
+    assertEqual None fulfillPrice.Selling
+    assertEqual true fulfillPrice.Fulfillment.IsSome
+    assertEqual [] fulfillPrice.Warnings
 
     let fulfillOnly =
         envFrom [ "STRIPE_SECRET_KEY", "sk_test_x"; "STRIPE_PASS_WEBHOOK_SECRET", "whsec_x" ]
     assertEqual None fulfillOnly.Selling
+    assertEqual None fulfillOnly.Fulfillment
     assertEqual (Some "whsec_x") fulfillOnly.WebhookSecret
     assertEqual (Some "sk_test_x") fulfillOnly.StripeSecret
 
@@ -220,7 +279,7 @@ let main _ =
                                     Content = new StringContent(json, Encoding.UTF8, "application/json")
                                 )
                         } }
-            let createClient = stripeClient createTransport
+            let createClient = paidStripeClient createTransport
             match! createClient.CreateCheckout(user, ct) with
             | Created(sessionId, url) ->
                 assertEqual true (StripePass.isSessionId sessionId)
@@ -309,7 +368,7 @@ let main _ =
                                     Content = new StringContent(paidSessionJson recovery, Encoding.UTF8, "application/json")
                                 )
                         } }
-            match! (stripeClient recoveryStripe).InspectPaid(recovery.SessionId, ct) with
+            match! (paidStripeClient recoveryStripe).InspectPaid(recovery.SessionId, ct) with
             | Some paid ->
                 assertEqual recovery paid
                 let! granted = passes.Grant(paid, ct)
@@ -340,7 +399,7 @@ let main _ =
             let bothBody = completedEventJson both DateTimeOffset.UtcNow
             let! webhookGranted = postWebhook bothProvider bothBody (sign bothBody DateTimeOffset.UtcNow)
             assertEqual 204 webhookGranted
-            match! (stripeClient bothStripe).InspectPaid(both.SessionId, ct) with
+            match! (paidStripeClient bothStripe).InspectPaid(both.SessionId, ct) with
             | Some paid ->
                 let! recovered = passes.Grant(paid, ct)
                 assertEqual true recovered
@@ -430,7 +489,117 @@ let main _ =
             let! exhausted = store.TryRecordUsage(charge, [ ByUser(expiredPurchase.UserId, period) ], 100, ct)
             assertEqual SpendExhausted exhausted
 
-            printfn "Pass checks passed: unique session grant, Charge.created clock, webhook/recovery, repurchase after expiry, ack isolation, config, auth claims, cap, Pro overlap."
+            let overlapUser = user + "_overlap"
+            let overlapCtx = context overlapUser false None
+            let overlapPaidAt = purchase.PurchasedAt.AddMinutes(-10.)
+            let firstPass =
+                { purchase with
+                    SessionId = purchase.SessionId + "first"
+                    UserId = overlapUser
+                    PurchasedAt = overlapPaidAt }
+            let secondPass =
+                { purchase with
+                    SessionId = purchase.SessionId + "second"
+                    UserId = overlapUser
+                    PurchasedAt = overlapPaidAt.AddMinutes(5.) }
+            let! grantedFirst = passes.Grant(firstPass, ct)
+            let! grantedSecond = passes.Grant(secondPass, ct)
+            assertEqual (true, true) (grantedFirst, grantedSecond)
+            do! check overlapCtx PassPlan 100
+            let! firstWave = [| for _ in 1..100 -> credits.TrySpend(overlapCtx, Tailor, None, ct) |] |> Task.WhenAll
+            let firstKept = firstWave |> Array.choose (function SpendRecorded id -> Some id | SpendExhausted -> None)
+            assertEqual 100 firstKept.Length
+            do! check overlapCtx PassPlan 100
+            let! secondWave = [| for _ in 1..100 -> credits.TrySpend(overlapCtx, Tailor, None, ct) |] |> Task.WhenAll
+            let secondKept = secondWave |> Array.choose (function SpendRecorded id -> Some id | SpendExhausted -> None)
+            assertEqual 100 secondKept.Length
+            do! check overlapCtx PassPlan 0
+            do! credits.Refund(firstKept[0], ct)
+            do! check overlapCtx PassPlan 1
+
+            let switchUser = user + "_switch"
+            let switchCtx = context switchUser false None
+            let switchPaidAt = purchase.PurchasedAt.AddMinutes(-10.)
+            let switchFirst =
+                { purchase with
+                    SessionId = purchase.SessionId + "switch1"
+                    UserId = switchUser
+                    PurchasedAt = switchPaidAt }
+            let switchSecond =
+                { purchase with
+                    SessionId = purchase.SessionId + "switch2"
+                    UserId = switchUser
+                    PurchasedAt = switchPaidAt.AddMinutes(5.) }
+            let! grantedSwitchFirst = passes.Grant(switchFirst, ct)
+            let! grantedSwitchSecond = passes.Grant(switchSecond, ct)
+            assertEqual (true, true) (grantedSwitchFirst, grantedSwitchSecond)
+            let! switched = [| for _ in 1..220 -> credits.TrySpend(switchCtx, Tailor, None, ct) |] |> Task.WhenAll
+            let switchedKept = switched |> Array.choose (function SpendRecorded id -> Some id | SpendExhausted -> None)
+            assertEqual 200 switchedKept.Length
+            do! check switchCtx PassPlan 0
+
+            use refuseStripe =
+                { new HttpMessageHandler() with
+                    member _.SendAsync(_, _) =
+                        task { return failwith "Stripe must not be called" } }
+            match! (stripeClient refuseStripe None (Some fulfillment)).GetOffer(ct) with
+            | None -> ()
+            | Some _ -> failwith "Sales without a webhook signer must not offer a pass"
+            match! (stripeClient refuseStripe None (Some fulfillment)).CreateCheckout(user, ct) with
+            | Unavailable -> ()
+            | other -> failwithf "Sales without a webhook signer must not open checkout, got %A" other
+
+            let inspectUser = user + "_inspect"
+            let inspectPurchase =
+                { purchase with SessionId = purchase.SessionId + "inspect"; UserId = inspectUser }
+            use inspectStripe =
+                { new HttpMessageHandler() with
+                    member _.SendAsync(_, _) =
+                        task {
+                            return
+                                new HttpResponseMessage(
+                                    HttpStatusCode.OK,
+                                    Content = new StringContent(paidSessionJson inspectPurchase, Encoding.UTF8, "application/json")
+                                )
+                        } }
+            match! (stripeClient inspectStripe None (Some fulfillment)).InspectPaid(inspectPurchase.SessionId, ct) with
+            | Some paid ->
+                assertEqual inspectPurchase paid
+                let! grantedInspect = passes.Grant(paid, ct)
+                assertEqual true grantedInspect
+                do! check (context inspectUser false None) PassPlan 100
+            | None -> failwith "Fulfillment must inspect paid sessions when sales/origin are off"
+
+            use checkoutCreateTransport =
+                { new HttpMessageHandler() with
+                    member _.SendAsync(_, _) =
+                        task {
+                            let sessionId = "cs_test_" + Guid.NewGuid().ToString("N").Substring(0, 24)
+                            let json =
+                                $"""{{"id":"{sessionId}","url":"https://checkout.stripe.com/c/pay/{sessionId}"}}"""
+                            return
+                                new HttpResponseMessage(
+                                    HttpStatusCode.OK,
+                                    Content = new StringContent(json, Encoding.UTF8, "application/json")
+                                )
+                        } }
+            use refuseProvider = passHandlerServices passes refuseStripe None (Some fulfillment)
+            let! offerHidden = invokePass PassHandlers.offer refuseProvider user false
+            let! checkoutHidden = invokePass PassHandlers.checkout refuseProvider (user + "_fresh") false
+            assertEqual 404 offerHidden
+            assertEqual 404 checkoutHidden
+
+            use entitledProvider = passHandlerServices passes refuseStripe (Some selling) (Some fulfillment)
+            let! blockedActive = invokePass PassHandlers.checkout entitledProvider overlapUser false
+            let! blockedPro = invokePass PassHandlers.checkout entitledProvider user true
+            assertEqual 409 blockedActive
+            assertEqual 409 blockedPro
+
+            use createProvider = passHandlerServices passes checkoutCreateTransport (Some selling) (Some fulfillment)
+            let! expiredCheckout = invokePass PassHandlers.checkout createProvider expiredPurchase.UserId false
+            assertEqual 200 expiredCheckout
+
+            printfn "Pass checks passed: unique session grant, Charge.created clock, webhook/recovery, repurchase after expiry, ack isolation, config, auth claims, cap, Pro overlap, remaining-run selection, sales require webhook signer."
         }
     run.GetAwaiter().GetResult()
     0

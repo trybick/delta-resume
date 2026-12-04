@@ -205,7 +205,7 @@ let main args =
         StripePassClient(
             provider.GetRequiredService<IHttpClientFactory>(),
             passEnvironment.Selling,
-            passEnvironment.StripeSecret
+            passEnvironment.Fulfillment
         ))
     |> ignore
 
@@ -262,18 +262,9 @@ let main args =
     builder.Services.AddSingleton<DatabaseHealthCheck>(DatabaseHealthCheck(connectionString))
     |> ignore
 
-    let passOrigin =
-        passEnvironment.Selling
-        |> Option.map (fun selling -> selling.AppOrigin.GetLeftPart UriPartial.Authority)
-
     let identityOptions =
         { IdentityOptions.fromEnvironment () with
-            AuthorizedParties =
-                [ yield! corsOrigins
-                  match passOrigin with
-                  | Some origin -> yield origin
-                  | None -> () ]
-                |> List.distinct }
+            AuthorizedParties = corsOrigins |> Array.toList }
 
     builder.Services.AddSingleton<IdentityOptions>(identityOptions) |> ignore
 
