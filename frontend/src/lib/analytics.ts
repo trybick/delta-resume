@@ -3,7 +3,7 @@ type GtagCommand = 'config' | 'event' | 'js' | 'set';
 declare global {
   interface Window {
     dataLayer: unknown[];
-    gtag: (command: GtagCommand, ...args: unknown[]) => void;
+    gtag: (command: GtagCommand | 'get', ...args: unknown[]) => void;
   }
 }
 
@@ -140,6 +140,38 @@ export const trackEvent = (
 ) => {
   if (!measurementId) return;
   window.gtag('event', name, params);
+};
+
+export type GaAttribution = {
+  clientId?: string;
+  sessionId?: string;
+};
+
+const readGtagField = (field: 'client_id' | 'session_id'): Promise<string | undefined> => {
+  const id = measurementId;
+  if (!id || typeof window.gtag !== 'function') return Promise.resolve(undefined);
+
+  return new Promise((resolve) => {
+    const timer = window.setTimeout(() => resolve(undefined), 350);
+    const finish = (value: unknown) => {
+      window.clearTimeout(timer);
+      const pattern = field === 'client_id' ? /^\d{1,20}\.\d{1,20}$/ : /^\d{1,20}$/;
+      resolve(typeof value === 'string' && pattern.test(value) ? value : undefined);
+    };
+    try {
+      window.gtag('get', id, field, finish);
+    } catch {
+      finish(undefined);
+    }
+  });
+};
+
+export const getGaAttribution = async (): Promise<GaAttribution> => {
+  const [clientId, sessionId] = await Promise.all([
+    readGtagField('client_id'),
+    readGtagField('session_id'),
+  ]);
+  return { clientId, sessionId };
 };
 
 export const createDebouncedTracker = (name: AnalyticsEventName, waitMs = 1000) => {

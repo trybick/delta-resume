@@ -7,6 +7,7 @@ import { extraFreeRunsAfterSignup } from '../lib/constants';
 import type { PaywallReason } from '../lib/types';
 import ProFeatureList from './ProFeatureList';
 import ProPlanShowcase from './ProPlanShowcase';
+import PaidPlanOptions from './PaidPlanOptions';
 
 const embeddedSignUpAppearance = {
   elements: {
@@ -46,10 +47,36 @@ const embeddedSignUpAppearance = {
   },
 } as const;
 
+const featurePaywallCopy = {
+  savedLimit: {
+    title: 'Upgrade to save more resumes',
+    heading: 'You’ve reached your saved resume limit',
+    description: 'Go Pro to save up to 10 resumes and keep every application in one place.',
+  },
+  coverLetter: {
+    title: 'Upgrade to customize cover letters',
+    heading: 'Cover letter length and tone are a Pro feature',
+    description: 'Go Pro to pick the length and tone of every cover letter.',
+  },
+  gaps: {
+    title: 'Upgrade to unlock missing requirements',
+    heading: 'See exactly what the job asks for that you’re missing',
+    description: 'Pro shows the full requirements list, not just the first gap, plus a ready-to-edit bullet for each.',
+  },
+  history: {
+    title: 'Upgrade to unlock full history',
+    heading: 'Reopen your older applications',
+    description: 'Pro lets you reopen your full application history.',
+  },
+};
+
 type PaywallModalProps = {
   opened: boolean;
   reason: PaywallReason;
   freeCreditTotal: number | null;
+  allowPass: boolean;
+  isPassPlan: boolean;
+  isCheckingPass: boolean;
   onClose: () => void;
   onSubscriptionChange: () => void;
 };
@@ -58,6 +85,9 @@ const PaywallModal = ({
   opened,
   reason,
   freeCreditTotal,
+  allowPass,
+  isPassPlan,
+  isCheckingPass,
   onClose,
   onSubscriptionChange,
 }: PaywallModalProps) => {
@@ -91,42 +121,31 @@ const PaywallModal = ({
     if (opened && hasProPlan) onClose();
   }, [opened, hasProPlan, onClose]);
 
-  if (hasProPlan) return null;
+  const extraFreeRuns =
+    freeCreditTotal !== null ? extraFreeRunsAfterSignup(freeCreditTotal) : 3;
 
-  const extraFreeRuns = freeCreditTotal !== null ? extraFreeRunsAfterSignup(freeCreditTotal) : 3;
+  const featureCopy =
+    reason === 'savedLimit' || reason === 'coverLetter' || reason === 'gaps' || reason === 'history'
+      ? featurePaywallCopy[reason]
+      : null;
+  const showPassOption = allowPass && featureCopy === null;
 
-  const signedInTitle =
-    reason === 'savedLimit'
-      ? 'Upgrade to save more resumes'
-      : reason === 'coverLetter'
-        ? 'Upgrade to customize cover letters'
-        : reason === 'gaps'
-          ? 'Upgrade to unlock missing requirements'
-          : reason === 'upgrade'
-            ? 'Upgrade to Pro'
-            : 'Upgrade to keep tailoring';
-  const signedInHeading =
-    reason === 'savedLimit'
-      ? 'You\u2019ve reached your saved resume limit'
-      : reason === 'coverLetter'
-        ? 'Cover letter length and tone are a Pro feature'
-        : reason === 'gaps'
-          ? 'See exactly what the job asks for that you\u2019re missing'
-          : reason === 'upgrade'
-            ? 'Never send an untailored resume again'
-            : reason === 'credits'
-              ? 'You\u2019re out of credits'
-              : 'You\u2019re signed in';
-  const signedInDescription =
-    reason === 'savedLimit'
-      ? 'Go Pro to save up to 10 resumes and keep every application in one place.'
-      : reason === 'coverLetter'
-        ? 'Go Pro to pick the length and tone of every cover letter.'
-        : reason === 'gaps'
-          ? 'Pro shows the full requirements list, not just the first gap, plus a ready-to-edit bullet for each.'
-          : reason === 'upgrade'
-            ? 'Tailor every application, fill every gap, and keep your full history.'
-            : 'Go Pro to keep tailoring without interruption.';
+  const signedInCopy = featureCopy ?? {
+    title: 'Plans',
+    heading:
+      reason === 'credits'
+        ? isPassPlan
+          ? 'You’ve used all the runs on your active pass'
+          : 'You’re out of credits'
+        : reason === 'upgrade'
+          ? 'More runs for your job search'
+          : 'You’re signed in',
+    description: isPassPlan
+      ? 'You can buy another pass after this one expires, or switch to Pro.'
+      : isCheckingPass
+        ? 'If you already paid for a pass, close this dialog to check your confirmation.'
+        : 'Find a plan that fits your job search.',
+  };
   const signedOutHeading =
     reason === 'savedLimit'
       ? 'Save more resumes with Pro'
@@ -135,7 +154,7 @@ const PaywallModal = ({
         : reason === 'gaps'
           ? 'See missing requirements with Pro'
           : reason === 'upgrade'
-            ? 'Go Pro with Delta Resume'
+            ? 'See Delta Resume plans'
             : reason === 'credits'
               ? 'You\u2019ve used your free run'
               : reason === 'export'
@@ -173,6 +192,8 @@ const PaywallModal = ({
     onClose();
   };
 
+  if (hasProPlan) return null;
+
   return (
     <Modal
       opened={opened}
@@ -182,21 +203,23 @@ const PaywallModal = ({
       withCloseButton
       radius="lg"
       overlayProps={{ backgroundOpacity: 0.6, blur: 3 }}
-      title={<Text fw={600}>{isSignedIn ? signedInTitle : 'Create your account'}</Text>}
+      title={<Text fw={600}>{isSignedIn ? signedInCopy.title : 'Create your account'}</Text>}
     >
       <FocusTrap.InitialFocus />
       {isSignedIn ? (
         <Stack gap="md">
           <div>
-            <Title order={4}>{signedInHeading}</Title>
+            <Title order={4}>{signedInCopy.heading}</Title>
             <Text size="sm" c="dimmed">
-              {signedInDescription}
+              {signedInCopy.description}
             </Text>
           </div>
-          <ProPlanShowcase
-            onCheckoutOpen={onClose}
-            onSubscriptionComplete={handleSubscriptionComplete}
-          />
+          <PaidPlanOptions allowPass={showPassOption} onCreditsChange={onSubscriptionChange}>
+            <ProPlanShowcase
+              onCheckoutOpen={onClose}
+              onSubscriptionComplete={handleSubscriptionComplete}
+            />
+          </PaidPlanOptions>
         </Stack>
       ) : (
         <Stack gap="md" align="center">

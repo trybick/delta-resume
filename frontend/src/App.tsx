@@ -13,7 +13,9 @@ import WhyNotChatGpt from './components/WhyNotChatGpt';
 import TailorForm from './components/TailorForm';
 import TailorResultsSection from './components/TailorResultsSection';
 import PaywallModal from './components/PaywallModal';
+import PassReturnNotice from './components/PassReturnNotice';
 import { useCredits } from './hooks/useCredits';
+import { usePassAuthSessionId, usePassConfirmation } from './hooks/usePassConfirmation';
 import { useSavedResumes } from './hooks/useSavedResumes';
 import { useTailorRun } from './hooks/useTailorRun';
 import { useTailorRuns } from './hooks/useTailorRuns';
@@ -31,6 +33,7 @@ import {
   writePendingRun,
 } from './lib/pendingRunStash';
 import { subscribeToRateLimit } from './lib/rateLimitNotice';
+import { clearPassReturn, readPassReturn } from './lib/passReturnLocation';
 import { buildDecisionMap } from './lib/runDecisions';
 import { formatDefaultResumeName } from './lib/formatDefaultResumeName';
 import type { AddedBullet, ChangeDecision, PaywallReason } from './lib/types';
@@ -130,6 +133,7 @@ const App = () => {
   const [showingExample, setShowingExample] = useState(false);
   const [activeTab, setActiveTab] = useState<string | null>('resume');
   const [rateLimitMessage, setRateLimitMessage] = useState<string | null>(null);
+  const [passReturn, setPassReturn] = useState(readPassReturn);
   const [hasUsedTool, setHasUsedTool] = useState(readHasUsedTool);
   const [view, setView] = useState<AppView>(() => {
     const fromPath = pathToView(window.location.pathname);
@@ -144,8 +148,9 @@ const App = () => {
   const restoredPendingRunRef = useRef(false);
   const claimedPendingRunRef = useRef(false);
 
+  const sessionId = usePassAuthSessionId();
   const { credits, outOfCredits, creditsLabel, isLoadingCredits, creditsError, loadCredits } =
-    useCredits();
+    useCredits(sessionId);
   const {
     savedResumes,
     isLoadingSavedResumes,
@@ -225,6 +230,7 @@ const App = () => {
 
   const isGuest = isSignedIn === false;
   const isProPlan = checkIsProPlan(credits);
+  const isPassPlan = credits?.plan === 'pass';
   const proSubscriptionItem = subscription?.subscriptionItems.find(
     (item) => item.plan.slug === 'pro' && (item.status === 'active' || item.status === 'past_due'),
   );
@@ -235,7 +241,7 @@ const App = () => {
         ? proSubscriptionItem.periodEnd.toISOString()
         : getNextMonthlyResetAt(proSubscriptionItem.periodStart).toISOString();
   const freeAccountTotal = credits?.freeAccountTotal ?? 4;
-  const freeCreditTotal = credits !== null && credits.plan !== 'pro' ? freeAccountTotal : null;
+  const freeCreditTotal = credits !== null && !isProPlan && !isPassPlan ? freeAccountTotal : null;
   const freeTrialLabel = !isGuest
     ? null
     : credits === null
@@ -248,7 +254,7 @@ const App = () => {
     credits !== null &&
     credits.remaining > 0 &&
     credits.remaining < credits.total &&
-    (isProPlan ? credits.remaining <= 10 : credits.remaining <= 1);
+    (isProPlan || isPassPlan ? credits.remaining <= 10 : credits.remaining <= 1);
 
   const inputsUnchangedSinceLastRun =
     lastSuccessfulInputs !== null &&
@@ -293,6 +299,7 @@ const App = () => {
     const handlePopState = () => {
       const nextView = pathToView(window.location.pathname);
       setView(nextView);
+      setPassReturn(readPassReturn());
       if (nextView !== 'tool') {
         setShowingExample(false);
       }
@@ -305,6 +312,7 @@ const App = () => {
     setView(nextView);
     if (window.location.pathname !== path) {
       window.history.pushState({}, '', path);
+      setPassReturn(readPassReturn());
     }
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
@@ -573,6 +581,16 @@ const App = () => {
   const showSignupBanner =
     isGuest && status === 'done' && runCount === 1 && !signupBannerDismissed && !showingExample;
 
+  const passCheckoutSessionId =
+    passReturn && 'sessionId' in passReturn ? passReturn.sessionId : undefined;
+  const { status: passStatus, sessionId: pollingPassSessionId, retry: retryPassStatus } =
+    usePassConfirmation(passCheckoutSessionId, isSignedIn === true ? sessionId : null, loadCredits);
+  const isCheckingPass = Boolean(pollingPassSessionId) && passStatus.kind === 'checking';
+  const dismissPassReturn = () => {
+    clearPassReturn();
+    setPassReturn(null);
+  };
+
   useEffect(() => {
     if (showSignupBanner) {
       trackEvent(AnalyticsEvents.SignupBannerShown);
@@ -588,6 +606,7 @@ const App = () => {
         outOfCredits={outOfCredits}
         lowCredits={lowCredits}
         isProPlan={isProPlan}
+        isPassPlan={isPassPlan}
         planLoaded={planLoaded}
         isLoadingCredits={isLoadingCredits}
         creditsError={creditsError}
@@ -603,6 +622,17 @@ const App = () => {
       />
 
       <Container size="xl" py="xl" w="100%" style={{ flexGrow: 1 }}>
+        {view === 'tool' && passReturn && (
+          <PassReturnNotice
+            result={passReturn}
+            status={passStatus}
+            isLoaded={isLoaded}
+            isSignedIn={isSignedIn === true}
+            onRetry={retryPassStatus}
+            onDismiss={dismissPassReturn}
+            onSeePlans={() => openPaywall('upgrade')}
+          />
+        )}
         {rateLimitMessage && (
           <Alert
             color="orange"
@@ -634,7 +664,7 @@ const App = () => {
             onReopen={(runId) => void handleReopenRun(runId)}
             onDelete={(runId) => void deleteRun(runId)}
             onNewApplication={handleRevealTool}
-            onUpgradeClick={() => openPaywall('upgrade')}
+            onUpgradeClick={() => openPaywall('history')}
           />
         ) : (
           <Grid gap="xl">
@@ -716,6 +746,9 @@ const App = () => {
         opened={paywallReason !== null}
         reason={paywallReason ?? 'credits'}
         freeCreditTotal={freeCreditTotal}
+        allowPass={planLoaded && !isPassPlan && !isProPlan && !isCheckingPass}
+        isPassPlan={isPassPlan}
+        isCheckingPass={isCheckingPass}
         onClose={closePaywall}
         onSubscriptionChange={loadCredits}
       />

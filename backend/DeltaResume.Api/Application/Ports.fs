@@ -107,6 +107,7 @@ type CreditPlan =
     | GuestPlan
     | FreePlan
     | ProPlan
+    | PassPlan
 
 module CreditPlan =
     let toString (plan: CreditPlan) : string =
@@ -114,11 +115,13 @@ module CreditPlan =
         | GuestPlan -> "guest"
         | FreePlan -> "free"
         | ProPlan -> "pro"
+        | PassPlan -> "pass"
 
     let creditLimit (plan: CreditPlan) : int =
         match plan with
         | GuestPlan -> 1
         | FreePlan -> 4
+        | PassPlan
         | ProPlan -> 100
 
     let freeAccountTotal : int = creditLimit FreePlan
@@ -128,12 +131,14 @@ module CreditPlan =
     let savedResumeLimit (plan: CreditPlan) : int =
         match plan with
         | GuestPlan
+        | PassPlan
         | FreePlan -> 1
         | ProPlan -> 10
 
     let historyVisibleLimit (plan: CreditPlan) : int option =
         match plan with
         | GuestPlan -> Some 0
+        | PassPlan
         | FreePlan -> Some 3
         | ProPlan -> None
 
@@ -164,12 +169,14 @@ module CreditUsageStatus =
 type UsagePeriod =
     | Lifetime
     | Cycle of label: string
+    | PassPeriod of sessionId: string
 
 module UsagePeriod =
     let toString (period: UsagePeriod) : string =
         match period with
         | Lifetime -> "lifetime"
         | Cycle label -> label
+        | PassPeriod sessionId -> "pass:" + sessionId
 
     /// Fallback when we have no real billing anchor (e.g. Clerk billing lookup
     /// failed). Resets on the 1st of the calendar month rather than the user's
@@ -236,13 +243,46 @@ type CreditUsageOutcome =
       OutputTokens: int option
       DurationMs: int }
 
+type PassPurchase =
+    { SessionId: string
+      UserId: string
+      PurchasedAt: DateTimeOffset
+      AmountMinor: int64
+      Currency: string
+      AnalyticsClientId: string option
+      AnalyticsSessionId: string option }
+
+module PassPurchase =
+    let expiresAt (purchase: PassPurchase) = purchase.PurchasedAt.AddDays(30.)
+
+type PassCreateResult =
+    | Created of sessionId: string * url: string
+    | RetryLater
+    | Unavailable
+
+type PassBalance =
+    { Remaining: int
+      Total: int
+      ExpiresAt: DateTimeOffset }
+
+type PassSpendResult =
+    | PassRecorded of OperationId
+    | PassExhausted
+    | NoActivePass
+
 type CreditStore =
+    abstract member GetPassBalance:
+        userId: string * now: DateTimeOffset * cancellationToken: CancellationToken -> Task<PassBalance option>
+
     abstract member CountUsage:
         counters: CreditCounter list * cancellationToken: CancellationToken -> Task<int>
 
     abstract member TryRecordUsage:
         charge: CreditCharge * counters: CreditCounter list * creditLimit: int * cancellationToken: CancellationToken ->
             Task<CreditSpendResult>
+
+    abstract member TryRecordPassUsage:
+        userId: string * charge: CreditCharge * cancellationToken: CancellationToken -> Task<PassSpendResult>
 
     abstract member MarkRefunded:
         operationId: OperationId * cancellationToken: CancellationToken -> Task<unit>

@@ -12,6 +12,14 @@ module Routes =
               >=> RateLimit.loosePolicy
               >=> Handlers.hydrateClerkPublicUser
               >=> Handlers.credits
+              GET >=> route "/api/pass/offer" >=> RateLimit.loosePolicy >=> PassHandlers.offer
+              POST
+              >=> route "/api/pass/checkout"
+              >=> RateLimit.loosePolicy
+              >=> Handlers.hydrateClerkPublicUser
+              >=> PassHandlers.checkout
+              GET >=> route "/api/pass/status" >=> RateLimit.loosePolicy >=> PassHandlers.status
+              POST >=> route "/api/pass/webhook" >=> PassHandlers.webhook
               GET >=> route "/api/saved-resumes" >=> RateLimit.loosePolicy >=> Handlers.listSavedResumes
               GET >=> route "/api/settings" >=> RateLimit.loosePolicy >=> Handlers.getSettings
               PUT

@@ -2,6 +2,7 @@
 
 open System
 open System.Net.Http
+open System.Threading.Tasks
 open System.Text.Json
 open System.Text.Json.Serialization
 open Giraffe
@@ -61,6 +62,13 @@ module private Database =
         |> Option.filter (String.IsNullOrWhiteSpace >> not)
         |> Option.map normalizeConnectionString
         |> Option.defaultValue "Host=localhost;Database=deltaresume"
+
+module private EnvironmentValues =
+    let read name =
+        Environment.GetEnvironmentVariable(name)
+        |> Option.ofObj
+        |> Option.filter (String.IsNullOrWhiteSpace >> not)
+        |> Option.map (fun value -> value.Trim())
 
 [<EntryPoint>]
 let main args =
@@ -129,7 +137,29 @@ let main args =
                 options.Authority <- authority
                 options.MapInboundClaims <- false
                 options.TokenValidationParameters.ValidateAudience <- false
-                options.TokenValidationParameters.ValidIssuer <- authority)
+                options.TokenValidationParameters.ValidIssuer <- authority
+                options.Events <-
+                    JwtBearerEvents(
+                        OnTokenValidated =
+                            fun context ->
+                                let allowed =
+                                    context.HttpContext.RequestServices.GetService<IdentityOptions>()
+                                    |> Option.ofObj
+                                    |> Option.map _.AuthorizedParties
+                                    |> Option.defaultValue []
+
+                                let azp =
+                                    if isNull context.Principal then
+                                        None
+                                    else
+                                        Identity.tryGetAuthorizedParty context.Principal
+
+                                if Identity.authorizedPartyIsAllowed azp allowed then
+                                    Task.CompletedTask
+                                else
+                                    context.Fail("Invalid authorized party")
+                                    Task.CompletedTask
+                    ))
         |> ignore
 
         if clerkSecretKey.IsNone then
@@ -146,6 +176,41 @@ let main args =
 
     builder.Services
         .AddHttpClient("clerk", fun client -> client.Timeout <- TimeSpan.FromSeconds 10.0)
+    |> ignore
+
+    let passEnvironment = PassConfiguration.fromValues EnvironmentValues.read
+
+    for warning in passEnvironment.Warnings do
+        eprintfn "Warning: %s" warning
+
+    builder.Services
+        .AddHttpClient("stripe-pass", fun client ->
+            client.BaseAddress <- Uri("https://api.stripe.com/v1/")
+            client.Timeout <- TimeSpan.FromSeconds 8.0)
+        .ConfigurePrimaryHttpMessageHandler(fun () ->
+            new HttpClientHandler(AllowAutoRedirect = false) :> HttpMessageHandler)
+    |> ignore
+
+    builder.Services
+        .AddHttpClient("pass-analytics", fun client ->
+            client.BaseAddress <- Uri("https://www.google-analytics.com/")
+            client.Timeout <- TimeSpan.FromSeconds 8.0)
+        .ConfigurePrimaryHttpMessageHandler(fun () ->
+            new HttpClientHandler(AllowAutoRedirect = false) :> HttpMessageHandler)
+        .RemoveAllLoggers()
+    |> ignore
+
+    builder.Services.AddSingleton<PassWebhookOptions>({ SigningSecret = passEnvironment.WebhookSecret }) |> ignore
+    builder.Services.AddSingleton<StripePassClient>(fun provider ->
+        StripePassClient(
+            provider.GetRequiredService<IHttpClientFactory>(),
+            passEnvironment.Selling,
+            passEnvironment.Fulfillment
+        ))
+    |> ignore
+
+    builder.Services.AddSingleton<PassAnalyticsClient>(fun provider ->
+        PassAnalyticsClient(provider.GetRequiredService<IHttpClientFactory>(), passEnvironment.Analytics))
     |> ignore
 
     let jsonOptions =
@@ -191,10 +256,15 @@ let main args =
     builder.Services.AddSingleton<CreditStore>(fun _ -> PostgresCreditStore(connectionString) :> CreditStore)
     |> ignore
 
+    builder.Services.AddSingleton<PostgresPassStore>(fun _ -> PostgresPassStore(connectionString))
+    |> ignore
+
     builder.Services.AddSingleton<DatabaseHealthCheck>(DatabaseHealthCheck(connectionString))
     |> ignore
 
-    let identityOptions = IdentityOptions.fromEnvironment ()
+    let identityOptions =
+        { IdentityOptions.fromEnvironment () with
+            AuthorizedParties = corsOrigins |> Array.toList }
 
     builder.Services.AddSingleton<IdentityOptions>(identityOptions) |> ignore
 

@@ -70,6 +70,34 @@ module Schema =
             CREATE INDEX IF NOT EXISTS idx_credit_usage_email
                 ON credit_usage (email);
 
+            CREATE TABLE IF NOT EXISTS pass_purchases (
+                session_id TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                purchased_at TIMESTAMPTZ NOT NULL,
+                expires_at TIMESTAMPTZ NOT NULL,
+                amount_minor BIGINT NOT NULL CHECK (amount_minor > 0),
+                currency TEXT NOT NULL CHECK (currency = 'USD'),
+                analytics_client_id TEXT,
+                analytics_session_id TEXT,
+                analytics_sent_at TIMESTAMPTZ
+            );
+
+            ALTER TABLE pass_purchases
+                ADD COLUMN IF NOT EXISTS analytics_session_id TEXT;
+
+            CREATE INDEX IF NOT EXISTS idx_pass_purchases_user_expiry
+                ON pass_purchases (user_id, expires_at);
+
+            DROP TABLE IF EXISTS pass_checkouts;
+
+            CREATE TABLE IF NOT EXISTS pass_mismatches (
+                id BIGSERIAL PRIMARY KEY,
+                session_id TEXT NOT NULL,
+                user_id TEXT,
+                reason TEXT NOT NULL,
+                recorded_at TIMESTAMPTZ NOT NULL DEFAULT now()
+            );
+
             CREATE TABLE IF NOT EXISTS saved_resumes (
                 id UUID PRIMARY KEY,
                 owner_key TEXT NOT NULL,
