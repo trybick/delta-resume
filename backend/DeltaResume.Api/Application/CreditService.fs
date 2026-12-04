@@ -28,20 +28,11 @@ type CreditService(store: CreditStore, options: IdentityOptions) =
 
     // Pro wins while both entitlements are active. A run uses exactly one period;
     // the pass's expiry is unaffected by any time spent on Pro.
-    let quota (ctx: HttpContext) (identity: RequestIdentity) cancellationToken =
-        task {
-            match identity with
-            | AuthenticatedUser(_, ProPlan) ->
-                return ProPlan, Identity.currentProPeriod ctx, None
-            | AuthenticatedUser(userId, _) ->
-                let! active = store.FindActivePass(userId, DateTimeOffset.UtcNow, cancellationToken)
-
-                return
-                    match active with
-                    | Some(sessionId, expiresAt) -> PassPlan, PassPeriod sessionId, Some expiresAt
-                    | None -> FreePlan, Lifetime, None
-            | GuestVisitor _ -> return GuestPlan, Lifetime, None
-        }
+    let nonPassQuota (ctx: HttpContext) (identity: RequestIdentity) =
+        match identity with
+        | AuthenticatedUser(_, ProPlan) -> ProPlan, Identity.currentProPeriod ctx, None
+        | AuthenticatedUser _ -> FreePlan, Lifetime, None
+        | GuestVisitor _ -> GuestPlan, Lifetime, None
 
     let counters (ctx: HttpContext) (identity: RequestIdentity) period : CreditCounter list =
         match identity with
@@ -94,48 +85,86 @@ type CreditService(store: CreditStore, options: IdentityOptions) =
     member _.GetStatus(ctx: HttpContext, cancellationToken: CancellationToken) : Task<CreditStatus> =
         task {
             let identity = Identity.resolve options ctx
-            let! plan, period, passExpiresAt = quota ctx identity cancellationToken
-            let! used =
-                if isUnlimited plan then Task.FromResult(0)
-                else store.CountUsage(counters ctx identity period, cancellationToken)
-            let total = CreditPlan.creditLimit plan
 
-            return
-                { Remaining = max 0 (total - used)
-                  Total = total
-                  Plan = plan
-                  IsAuthenticated = isAuthenticated identity
-                  FreeAccountTotal = CreditPlan.freeAccountTotal
-                  PassExpiresAt = passExpiresAt }
+            let counted () =
+                task {
+                    let plan, period, passExpiresAt = nonPassQuota ctx identity
+                    let! used =
+                        if isUnlimited plan then Task.FromResult(0)
+                        else store.CountUsage(counters ctx identity period, cancellationToken)
+                    let total = CreditPlan.creditLimit plan
+
+                    return
+                        { Remaining = max 0 (total - used)
+                          Total = total
+                          Plan = plan
+                          IsAuthenticated = isAuthenticated identity
+                          FreeAccountTotal = CreditPlan.freeAccountTotal
+                          PassExpiresAt = passExpiresAt }
+                }
+
+            match identity with
+            | AuthenticatedUser(userId, plan) when plan <> ProPlan ->
+                let! pass = store.GetPassBalance(userId, DateTimeOffset.UtcNow, cancellationToken)
+
+                match pass with
+                | Some balance ->
+                    return
+                        { Remaining = balance.Remaining
+                          Total = balance.Total
+                          Plan = PassPlan
+                          IsAuthenticated = true
+                          FreeAccountTotal = CreditPlan.freeAccountTotal
+                          PassExpiresAt = Some balance.ExpiresAt }
+                | None -> return! counted ()
+            | _ -> return! counted ()
         }
 
     member _.TrySpend
         (ctx: HttpContext, feature: CreditFeature, runId: Guid option, cancellationToken: CancellationToken)
         : Task<CreditSpendResult> =
-        let identity = Identity.resolve options ctx
+        task {
+            let identity = Identity.resolve options ctx
 
-        let rec spend previousSession =
-            task {
-                let! plan, period, _ = quota ctx identity cancellationToken
+            match identity with
+            | AuthenticatedUser(userId, plan) when plan <> ProPlan ->
+                let! passResult =
+                    store.TryRecordPassUsage(
+                        userId,
+                        charge ctx identity PassPlan (PassPeriod "") feature runId,
+                        cancellationToken
+                    )
+
+                match passResult with
+                | PassRecorded operationId -> return SpendRecorded operationId
+                | PassExhausted -> return SpendExhausted
+                | NoActivePass ->
+                    let plan, period, _ = nonPassQuota ctx identity
+
+                    if isUnlimited plan then
+                        return SpendRecorded(OperationId.create ())
+                    else
+                        return!
+                            store.TryRecordUsage(
+                                charge ctx identity plan period feature runId,
+                                counters ctx identity period,
+                                CreditPlan.creditLimit plan,
+                                cancellationToken
+                            )
+            | _ ->
+                let plan, period, _ = nonPassQuota ctx identity
 
                 if isUnlimited plan then
                     return SpendRecorded(OperationId.create ())
                 else
-                    let! result =
+                    return!
                         store.TryRecordUsage(
                             charge ctx identity plan period feature runId,
                             counters ctx identity period,
                             CreditPlan.creditLimit plan,
                             cancellationToken
                         )
-
-                    match result, plan, period with
-                    | SpendExhausted, PassPlan, PassPeriod session when previousSession <> Some session ->
-                        return! spend (Some session)
-                    | _ -> return result
-            }
-
-        spend None
+        }
 
     member _.Refund(operationId: OperationId, cancellationToken: CancellationToken) : Task<unit> =
         store.MarkRefunded(operationId, cancellationToken)

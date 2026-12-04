@@ -8,6 +8,7 @@ open System.Text
 open System.Text.Json
 open System.Threading
 open System.Threading.Tasks
+open Npgsql
 open DeltaResume.Api
 open DeltaResume.Application
 open DeltaResume.Domain
@@ -438,6 +439,13 @@ let main _ =
                     assertEqual (plan, remaining) (status.Plan, status.Remaining)
                 }
 
+            let checkPass ctx remaining total =
+                task {
+                    let! status = credits.GetStatus(ctx, ct)
+                    assertEqual (PassPlan, remaining, total) (status.Plan, status.Remaining, status.Total)
+                    assertEqual true status.PassExpiresAt.IsSome
+                }
+
             do! check free FreePlan 4
             let! _ = credits.TrySpend(free, Tailor, None, ct)
             let! grants = [| for _ in 1..3 -> passes.Grant(purchase, ct) |] |> Task.WhenAll
@@ -505,17 +513,41 @@ let main _ =
             let! grantedFirst = passes.Grant(firstPass, ct)
             let! grantedSecond = passes.Grant(secondPass, ct)
             assertEqual (true, true) (grantedFirst, grantedSecond)
-            do! check overlapCtx PassPlan 100
-            let! firstWave = [| for _ in 1..100 -> credits.TrySpend(overlapCtx, Tailor, None, ct) |] |> Task.WhenAll
-            let firstKept = firstWave |> Array.choose (function SpendRecorded id -> Some id | SpendExhausted -> None)
-            assertEqual 100 firstKept.Length
-            do! check overlapCtx PassPlan 100
+            do! checkPass overlapCtx 200 200
+            let! firstNinetyNine = [| for _ in 1..99 -> credits.TrySpend(overlapCtx, Tailor, None, ct) |] |> Task.WhenAll
+            let firstNinetyNineKept =
+                firstNinetyNine |> Array.choose (function SpendRecorded id -> Some id | SpendExhausted -> None)
+            assertEqual 99 firstNinetyNineKept.Length
+            do! checkPass overlapCtx 101 200
+            let! firstLast = credits.TrySpend(overlapCtx, Tailor, None, ct)
+            let firstLastId =
+                match firstLast with
+                | SpendRecorded id -> id
+                | SpendExhausted -> failwith "The last run on the first pass must record"
+            let firstKept = Array.append firstNinetyNineKept [| firstLastId |]
+            do! checkPass overlapCtx 100 200
             let! secondWave = [| for _ in 1..100 -> credits.TrySpend(overlapCtx, Tailor, None, ct) |] |> Task.WhenAll
             let secondKept = secondWave |> Array.choose (function SpendRecorded id -> Some id | SpendExhausted -> None)
             assertEqual 100 secondKept.Length
-            do! check overlapCtx PassPlan 0
+            do! checkPass overlapCtx 0 200
             do! credits.Refund(firstKept[0], ct)
-            do! check overlapCtx PassPlan 1
+            do! checkPass overlapCtx 1 200
+
+            let mixedUser = user + "_mixed"
+            let mixedCtx = context mixedUser false None
+            let mixedActive =
+                { purchase with
+                    SessionId = purchase.SessionId + "mixed"
+                    UserId = mixedUser }
+            let mixedExpired =
+                { purchase with
+                    SessionId = purchase.SessionId + "mixedexp"
+                    UserId = mixedUser
+                    PurchasedAt = purchase.PurchasedAt.AddDays(-31.) }
+            let! grantedMixedExpired = passes.Grant(mixedExpired, ct)
+            let! grantedMixedActive = passes.Grant(mixedActive, ct)
+            assertEqual (true, true) (grantedMixedExpired, grantedMixedActive)
+            do! checkPass mixedCtx 100 100
 
             let switchUser = user + "_switch"
             let switchCtx = context switchUser false None
@@ -536,7 +568,51 @@ let main _ =
             let! switched = [| for _ in 1..220 -> credits.TrySpend(switchCtx, Tailor, None, ct) |] |> Task.WhenAll
             let switchedKept = switched |> Array.choose (function SpendRecorded id -> Some id | SpendExhausted -> None)
             assertEqual 200 switchedKept.Length
-            do! check switchCtx PassPlan 0
+            do! checkPass switchCtx 0 200
+
+            let raceUser = user + "_race"
+            let raceCtx = context raceUser false None
+            let racePaidAt = purchase.PurchasedAt.AddMinutes(-10.)
+            let raceFirst =
+                { purchase with
+                    SessionId = purchase.SessionId + "race1"
+                    UserId = raceUser
+                    PurchasedAt = racePaidAt }
+            let raceSecond =
+                { purchase with
+                    SessionId = purchase.SessionId + "race2"
+                    UserId = raceUser
+                    PurchasedAt = racePaidAt.AddMinutes(5.) }
+            let! grantedRaceFirst = passes.Grant(raceFirst, ct)
+            let! grantedRaceSecond = passes.Grant(raceSecond, ct)
+            assertEqual (true, true) (grantedRaceFirst, grantedRaceSecond)
+            let! raceFirstWave = [| for _ in 1..100 -> credits.TrySpend(raceCtx, Tailor, None, ct) |] |> Task.WhenAll
+            let raceFirstKept =
+                raceFirstWave |> Array.choose (function SpendRecorded id -> Some id | SpendExhausted -> None)
+            assertEqual 100 raceFirstKept.Length
+            do! checkPass raceCtx 100 200
+            use raceLock = new NpgsqlConnection(connection)
+            do! raceLock.OpenAsync(ct)
+            let! raceTxValue = raceLock.BeginTransactionAsync(ct)
+            use raceTx = raceTxValue
+            use lockCmd =
+                new NpgsqlCommand("SELECT pg_advisory_xact_lock(hashtextextended(@LockKey, 0))", raceLock, raceTx)
+            lockCmd.Parameters.AddWithValue("LockKey", PassSpendLock.key raceUser) |> ignore
+            let! _ = lockCmd.ExecuteNonQueryAsync(ct)
+            let spendTask =
+                Task.Run(fun () -> credits.TrySpend(raceCtx, Tailor, None, ct).GetAwaiter().GetResult())
+            let refundTask =
+                Task.Run(fun () -> credits.Refund(raceFirstKept[0], ct).GetAwaiter().GetResult())
+            do! Task.Delay 400
+            assertEqual false spendTask.IsCompleted
+            assertEqual false refundTask.IsCompleted
+            do! raceTx.CommitAsync(ct)
+            let! spendResult = spendTask
+            do! refundTask
+            match spendResult with
+            | SpendRecorded _ -> ()
+            | SpendExhausted -> failwith "A refund racing with spend must not reject remaining runs on another pass"
+            do! checkPass raceCtx 100 200
 
             use refuseStripe =
                 { new HttpMessageHandler() with
@@ -599,7 +675,7 @@ let main _ =
             let! expiredCheckout = invokePass PassHandlers.checkout createProvider expiredPurchase.UserId false
             assertEqual 200 expiredCheckout
 
-            printfn "Pass checks passed: unique session grant, Charge.created clock, webhook/recovery, repurchase after expiry, ack isolation, config, auth claims, cap, Pro overlap, remaining-run selection, sales require webhook signer."
+            printfn "Pass checks passed: unique session grant, Charge.created clock, webhook/recovery, repurchase after expiry, ack isolation, config, auth claims, cap, Pro overlap, summed remaining runs, pass spend/refund lock, sales require webhook signer."
         }
     run.GetAwaiter().GetResult()
     0

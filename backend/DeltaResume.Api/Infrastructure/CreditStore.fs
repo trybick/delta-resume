@@ -8,6 +8,9 @@ open Npgsql
 open DeltaResume.Application
 open DeltaResume.Domain
 
+module PassSpendLock =
+    let key (userId: string) = "pass-spend:" + userId
+
 [<CLIMutable>]
 type private PassPurchaseRow =
     { SessionId: string
@@ -18,6 +21,17 @@ type private PassPurchaseRow =
       AnalyticsClientId: string
       AnalyticsSessionId: string
       AnalyticsSentAt: Nullable<DateTimeOffset> }
+
+[<CLIMutable>]
+type private PassBalanceRow =
+    { Remaining: int
+      Total: int
+      ExpiresAt: Nullable<DateTimeOffset> }
+
+[<CLIMutable>]
+type private CreditUsageLockRow =
+    { UserId: string
+      Period: string }
 
 type PostgresPassStore(connectionString: string) =
 
@@ -87,42 +101,6 @@ type PostgresPassStore(connectionString: string) =
                         ORDER BY expires_at, session_id LIMIT 1
                         ",
                         {| UserId = userId; Now = now |},
-                        cancellationToken = ct
-                    )
-                )
-
-            return
-                if isNull (box row) then
-                    None
-                else
-                    Some(row.SessionId, PassPurchase.expiresAt (toPurchase row))
-        }
-
-    member _.FindAvailable(userId: string, now: DateTimeOffset, ct: CancellationToken) =
-        task {
-            use connection = new NpgsqlConnection(connectionString)
-            let periodPrefix = UsagePeriod.toString (PassPeriod "")
-            let creditLimit = CreditPlan.creditLimit PassPlan
-
-            let! row =
-                connection.QuerySingleOrDefaultAsync<PassPurchaseRow>(
-                    CommandDefinition(
-                        $"
-                        SELECT {columns} FROM pass_purchases p
-                        WHERE p.user_id = @UserId AND p.purchased_at <= @Now AND p.expires_at > @Now
-                          AND (
-                            SELECT COUNT(*)::int FROM credit_usage u
-                            WHERE u.user_id = @UserId
-                              AND u.period = concat(@PeriodPrefix, p.session_id)
-                              AND u.status = @Recorded
-                          ) < @CreditLimit
-                        ORDER BY p.expires_at, p.session_id LIMIT 1
-                        ",
-                        {| UserId = userId
-                           Now = now
-                           PeriodPrefix = periodPrefix
-                           Recorded = CreditUsageStatus.RecordedValue
-                           CreditLimit = creditLimit |},
                         cancellationToken = ct
                     )
                 )
@@ -260,16 +238,68 @@ type PostgresCreditStore(connectionString: string) =
             return used
         }
 
+    let acquirePassSpendLock
+        (connection: NpgsqlConnection)
+        (transaction: NpgsqlTransaction)
+        (userId: string)
+        (cancellationToken: CancellationToken)
+        =
+        connection.ExecuteAsync(
+            CommandDefinition(
+                "SELECT pg_advisory_xact_lock(hashtextextended(@LockKey, 0))",
+                {| LockKey = PassSpendLock.key userId |},
+                transaction,
+                cancellationToken = cancellationToken
+            )
+        )
+
+    let passPeriodPrefix = UsagePeriod.toString (PassPeriod "")
+    let passCreditLimit = CreditPlan.creditLimit PassPlan
+
     interface CreditStore with
 
-        member _.FindActivePass(userId, now, cancellationToken) =
+        member _.GetPassBalance(userId, now, cancellationToken) =
             task {
-                let! available = passes.FindAvailable(userId, now, cancellationToken)
+                use connection = new NpgsqlConnection(connectionString)
 
-                if available.IsSome then
-                    return available
+                let! row =
+                    connection.QuerySingleAsync<PassBalanceRow>(
+                        CommandDefinition(
+                            """
+                            SELECT
+                              COALESCE(SUM(GREATEST(0, @CreditLimit - COALESCE(used.recorded, 0))), 0)::int AS "Remaining",
+                              (COUNT(p.session_id) * @CreditLimit)::int AS "Total",
+                              MIN(p.expires_at) AS "ExpiresAt"
+                            FROM pass_purchases p
+                            LEFT JOIN LATERAL (
+                              SELECT COUNT(*)::int AS recorded
+                              FROM credit_usage u
+                              WHERE u.user_id = p.user_id
+                                AND u.period = concat(@PeriodPrefix, p.session_id)
+                                AND u.status = @Recorded
+                            ) used ON true
+                            WHERE p.user_id = @UserId
+                              AND p.purchased_at <= @Now
+                              AND p.expires_at > @Now
+                            """,
+                            {| UserId = userId
+                               Now = now
+                               PeriodPrefix = passPeriodPrefix
+                               Recorded = CreditUsageStatus.RecordedValue
+                               CreditLimit = passCreditLimit |},
+                            cancellationToken = cancellationToken
+                        )
+                    )
+
+                if row.Total <= 0 || not row.ExpiresAt.HasValue then
+                    return None
                 else
-                    return! passes.FindActive(userId, now, cancellationToken)
+                    let balance: PassBalance =
+                        { Remaining = max 0 row.Remaining
+                          Total = row.Total
+                          ExpiresAt = row.ExpiresAt.Value }
+
+                    return Some balance
             }
 
         member _.CountUsage(counters: CreditCounter list, cancellationToken: CancellationToken) : Task<int> =
@@ -358,12 +388,124 @@ type PostgresCreditStore(connectionString: string) =
                     return SpendRecorded operationId
             }
 
+        member _.TryRecordPassUsage(userId, charge, cancellationToken) =
+            task {
+                use connection = new NpgsqlConnection(connectionString)
+                do! connection.OpenAsync(cancellationToken)
+                let! transactionValue = connection.BeginTransactionAsync(cancellationToken)
+                use transaction = transactionValue
+                let! _ = acquirePassSpendLock connection transaction userId cancellationToken
+
+                let! sessionId =
+                    connection.QuerySingleOrDefaultAsync<string>(
+                        CommandDefinition(
+                            """
+                            SELECT p.session_id
+                            FROM pass_purchases p
+                            WHERE p.user_id = @UserId
+                              AND p.purchased_at <= clock_timestamp()
+                              AND p.expires_at > clock_timestamp()
+                              AND (
+                                SELECT COUNT(*)::int FROM credit_usage u
+                                WHERE u.user_id = @UserId
+                                  AND u.period = concat(@PeriodPrefix, p.session_id)
+                                  AND u.status = @Recorded
+                              ) < @CreditLimit
+                            ORDER BY p.expires_at, p.session_id
+                            LIMIT 1
+                            """,
+                            {| UserId = userId
+                               PeriodPrefix = passPeriodPrefix
+                               Recorded = CreditUsageStatus.RecordedValue
+                               CreditLimit = passCreditLimit |},
+                            transaction,
+                            cancellationToken = cancellationToken
+                        )
+                    )
+
+                if String.IsNullOrEmpty sessionId then
+                    let! anyActive =
+                        connection.ExecuteScalarAsync<bool>(
+                            CommandDefinition(
+                                """
+                                SELECT EXISTS (
+                                    SELECT 1 FROM pass_purchases
+                                    WHERE user_id = @UserId
+                                      AND purchased_at <= clock_timestamp()
+                                      AND expires_at > clock_timestamp()
+                                )
+                                """,
+                                {| UserId = userId |},
+                                transaction,
+                                cancellationToken = cancellationToken
+                            )
+                        )
+
+                    do! transaction.RollbackAsync(cancellationToken)
+                    return if anyActive then PassExhausted else NoActivePass
+                else
+                    let operationId = OperationId.create ()
+                    let period = PassPeriod sessionId
+
+                    let! _ =
+                        connection.ExecuteAsync(
+                            CommandDefinition(
+                                """
+                                INSERT INTO credit_usage
+                                    (id, user_id, email, plan, period, feature, status,
+                                     ip_hash, fingerprint, user_agent, run_id, used_at)
+                                VALUES
+                                    (@Id, @UserId, @Email, @Plan, @Period, @Feature, @Status,
+                                     @IpHash, @Fingerprint, @UserAgent, @RunId, @UsedAt)
+                                """,
+                                {| Id = OperationId.value operationId
+                                   UserId = userId
+                                   Email = charge.Email |> Option.toObj
+                                   Plan = CreditPlan.toString PassPlan
+                                   Period = UsagePeriod.toString period
+                                   Feature = CreditFeature.toString charge.Feature
+                                   Status = CreditUsageStatus.RecordedValue
+                                   IpHash = charge.IpHash
+                                   Fingerprint = charge.Fingerprint |> Option.toObj
+                                   UserAgent = charge.UserAgent |> Option.toObj
+                                   RunId = charge.RunId |> Option.toNullable
+                                   UsedAt = DateTimeOffset.UtcNow |},
+                                transaction,
+                                cancellationToken = cancellationToken
+                            )
+                        )
+
+                    do! transaction.CommitAsync(cancellationToken)
+                    return PassRecorded operationId
+            }
+
         member _.MarkRefunded
             (operationId: OperationId, cancellationToken: CancellationToken)
             : Task<unit> =
             task {
                 use connection = new NpgsqlConnection(connectionString)
                 do! connection.OpenAsync(cancellationToken)
+                let! transactionValue = connection.BeginTransactionAsync(cancellationToken)
+                use transaction = transactionValue
+
+                let! usage =
+                    connection.QuerySingleOrDefaultAsync<CreditUsageLockRow>(
+                        CommandDefinition(
+                            """
+                            SELECT user_id AS "UserId", period AS "Period"
+                            FROM credit_usage
+                            WHERE id = @OperationId AND status = @RecordedStatus
+                            """,
+                            {| OperationId = OperationId.value operationId
+                               RecordedStatus = CreditUsageStatus.RecordedValue |},
+                            transaction,
+                            cancellationToken = cancellationToken
+                        )
+                    )
+
+                if not (isNull (box usage)) && not (isNull usage.UserId) && usage.Period.StartsWith(passPeriodPrefix, StringComparison.Ordinal) then
+                    let! _ = acquirePassSpendLock connection transaction usage.UserId cancellationToken
+                    ()
 
                 let! _ =
                     connection.ExecuteAsync(
@@ -377,10 +519,12 @@ type PostgresCreditStore(connectionString: string) =
                             {| OperationId = OperationId.value operationId
                                RefundedStatus = CreditUsageStatus.RefundedValue
                                RecordedStatus = CreditUsageStatus.RecordedValue |},
+                            transaction,
                             cancellationToken = cancellationToken
                         )
                     )
 
+                do! transaction.CommitAsync(cancellationToken)
                 return ()
             }
 
