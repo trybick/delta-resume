@@ -110,8 +110,12 @@ module Schema =
                 currency TEXT NOT NULL CHECK (currency = 'USD'),
                 analytics_client_id TEXT,
                 analytics_session_id TEXT,
+                app_origin TEXT NOT NULL DEFAULT '',
                 session_id TEXT
             );
+
+            ALTER TABLE pass_checkouts
+                ADD COLUMN IF NOT EXISTS app_origin TEXT NOT NULL DEFAULT '';
 
             CREATE TABLE IF NOT EXISTS pass_mismatches (
                 id BIGSERIAL PRIMARY KEY,

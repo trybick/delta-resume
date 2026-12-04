@@ -34,6 +34,27 @@ let context userId pro azp =
 let webhookSecret = "local-webhook-test"
 let quote = { PriceId = "price_pass"; AmountMinor = 2400L }
 let noAnalytics = { ClientId = None; SessionId = None }
+let appOrigin = "https://deltaresume.com"
+
+module PriorPass =
+    let view status payment hasCharge =
+        match status, payment, hasCharge with
+        | "open", _, _ -> "open"
+        | "complete", "unpaid", _ -> "pending"
+        | "complete", "paid", true -> "paid"
+        | "complete", "paid", false -> "paid"
+        | "expired", _, _ -> "gone"
+        | "404", _, _ -> "gone"
+        | _ -> "gone"
+
+    let wouldReplace view = view = "gone"
+
+    let wouldRotateUnboundAttempt quoteChanged createAbandoned = quoteChanged || createAbandoned
+
+    let paidAt eventCreated completedAt chargeCreated now =
+        [ eventCreated; completedAt; chargeCreated ]
+        |> List.tryPick id
+        |> Option.defaultValue now
 
 let sign (body: byte array) (at: DateTimeOffset) =
     let timestamp = string (at.ToUnixTimeSeconds())
@@ -47,7 +68,7 @@ let ops inspect create expire : PassCheckoutOps =
       Expire = expire }
 
 let openCheckout (store: PostgresPassStore) userId isPro sessionOps ct =
-    store.OpenCheckout(userId, isPro, Some quote, noAnalytics, sessionOps, ct)
+    store.OpenCheckout(userId, isPro, Some quote, noAnalytics, appOrigin, sessionOps, ct)
 
 let created sessionId : PassCreateResult =
     Created(sessionId, "https://checkout.stripe.com/c/pay/" + sessionId)
@@ -57,7 +78,7 @@ let webhookChecks (purchase: PassPurchase) =
     let payload state marker =
         JsonSerializer.SerializeToUtf8Bytes(
             {| ``type`` = "checkout.session.completed"
-               created = purchase.PurchasedAt.ToUnixTimeSeconds()
+               created = deliveryAt.ToUnixTimeSeconds()
                data =
                 {| ``object`` =
                     {| ``object`` = "checkout.session"
@@ -77,12 +98,20 @@ let webhookChecks (purchase: PassPurchase) =
     let read body signature = StripePass.readWebhook deliveryAt webhookSecret signature body
     let body = payload "paid" marker
     let signature = sign body deliveryAt
-    assertEqual (Paid purchase) (read body signature)
+    assertEqual (Paid(purchase.SessionId, purchase.UserId)) (read body signature)
     assertEqual Invalid (read (payload "unpaid" marker) signature)
     assertEqual Invalid (read body (sign body purchase.PurchasedAt))
     for ignored in [ payload "unpaid" marker; payload "paid" "unrelated" ] do
         assertEqual Ignore (read ignored (sign ignored deliveryAt))
     body
+
+let chargeExtra (purchase: PassPurchase) =
+    let paid = purchase.PurchasedAt.ToUnixTimeSeconds()
+    $""","payment_intent":{{"object":"payment_intent","latest_charge":{{"object":"charge","created":{paid}}}}}"""
+
+let paidSessionJson (purchase: PassPurchase) =
+    let created = purchase.PurchasedAt.AddHours(-12.).ToUnixTimeSeconds()
+    $"""{{"object":"checkout.session","id":"{purchase.SessionId}","status":"complete","mode":"payment","created":{created},"payment_method_types":["card"],"payment_status":"paid","amount_total":{purchase.AmountMinor},"currency":"usd","url":"https://checkout.stripe.com/c/pay/{purchase.SessionId}","metadata":{{"delta_resume_product":"delta-resume-30-day-pass-v1","delta_resume_user_id":"{purchase.UserId}"}}{chargeExtra purchase}}}"""
 
 let checkoutViewChecks (purchase: PassPurchase) =
     let session status payment extra =
@@ -93,16 +122,83 @@ let checkoutViewChecks (purchase: PassPurchase) =
         use document = JsonDocument.Parse(json)
         StripePass.checkoutView DateTimeOffset.UtcNow document.RootElement
 
+    let eventCreated = purchase.PurchasedAt.AddMinutes(15.).ToUnixTimeSeconds()
+    let chargeCreated = purchase.PurchasedAt.ToUnixTimeSeconds()
+    let now = DateTimeOffset.UtcNow.ToUnixTimeSeconds()
+    assertEqual eventCreated (PriorPass.paidAt (Some eventCreated) None None now)
+    assertEqual true (chargeCreated <> eventCreated)
+
+    use noCharge = JsonDocument.Parse((paidSessionJson purchase).Replace(chargeExtra purchase, ""))
+    assertEqual None (StripePass.paidPurchase DateTimeOffset.UtcNow noCharge.RootElement)
+
     match session "open" "unpaid" "" with
     | ViewOpen url -> assertEqual ("https://checkout.stripe.com/c/pay/" + purchase.SessionId) url
     | other -> failwithf "Expected open checkout, got %A" other
 
-    match session "complete" "paid" "" with
-    | ViewPaid paid -> assertEqual purchase paid
-    | other -> failwithf "Expected paid session, got %A" other
+    assertEqual ViewUnknown (session "complete" "paid" "")
+    match session "complete" "paid" (chargeExtra purchase) with
+    | ViewPaid paid ->
+        assertEqual purchase paid
+        assertEqual purchase.PurchasedAt paid.PurchasedAt
+    | other -> failwithf "Expected paid session from Charge.created, got %A" other
 
     assertEqual ViewPendingPayment (session "complete" "unpaid" "")
-    assertEqual ViewGone (session "expired" "unpaid" "")
+    assertEqual ViewExpired (session "expired" "unpaid" "")
+    assertEqual ViewUnknown (session "complete" "paid" "")
+    assertEqual "gone" (PriorPass.view "404" "unpaid" false)
+    assertEqual true (PriorPass.wouldReplace (PriorPass.view "404" "unpaid" false))
+    assertEqual true (PriorPass.wouldReplace (PriorPass.view "expired" "unpaid" false))
+
+let checkStripeClientFixtures (purchase: PassPurchase) =
+    task {
+        use rateLimited =
+            { new HttpMessageHandler() with
+                member _.SendAsync(_, _) =
+                    task { return new HttpResponseMessage(HttpStatusCode.TooManyRequests) } }
+
+        use missing =
+            { new HttpMessageHandler() with
+                member _.SendAsync(_, _) =
+                    task { return new HttpResponseMessage(HttpStatusCode.NotFound) } }
+
+        use paid =
+            { new HttpMessageHandler() with
+                member _.SendAsync(_, _) =
+                    task {
+                        return
+                            new HttpResponseMessage(
+                                HttpStatusCode.OK,
+                                Content = new StringContent(paidSessionJson purchase, Encoding.UTF8, "application/json")
+                            )
+                    } }
+
+        let client (handler: HttpMessageHandler) =
+            StripePassClient(
+                { new IHttpClientFactory with
+                    member _.CreateClient(_) =
+                        new HttpClient(handler, false, BaseAddress = Uri("https://api.stripe.com/v1/")) },
+                Some
+                    { SecretKey = "sk_test_pass"
+                      PriceId = "price_pass"
+                      AppOrigin = Uri appOrigin },
+                None
+            )
+
+        let ct = CancellationToken.None
+        let! rateLimitedCreate =
+            (client rateLimited).CreateCheckout("user_rate", quote, noAnalytics, appOrigin, Guid.NewGuid(), ct)
+        assertEqual RetryLater rateLimitedCreate
+
+        let! missingView = (client missing).InspectCheckout(purchase.SessionId, ct)
+        assertEqual ViewUnknown missingView
+        assertEqual true (PriorPass.wouldReplace (PriorPass.view "404" "unpaid" false))
+
+        match! (client paid).InspectCheckout(purchase.SessionId, ct) with
+        | ViewPaid paidPurchase ->
+            assertEqual purchase paidPurchase
+            assertEqual purchase.PurchasedAt paidPurchase.PurchasedAt
+        | other -> failwithf "Expected inspect to use Charge.created, got %A" other
+    }
 
 let checkWebhookDelivery (store: PostgresPassStore) (purchase: PassPurchase) =
     task {
@@ -111,9 +207,9 @@ let checkWebhookDelivery (store: PostgresPassStore) (purchase: PassPurchase) =
         let ct = CancellationToken.None
         let create _ = Task.FromResult(created purchase.SessionId)
         let! _ =
-            openCheckout store purchase.UserId false (ops (fun _ -> Task.FromResult ViewGone) create (fun _ -> Task.FromResult())) ct
+            openCheckout store purchase.UserId false (ops (fun _ -> Task.FromResult ViewUnknown) create (fun _ -> Task.FromResult())) ct
         let mutable deliveries = 0
-        use transport =
+        use analyticsTransport =
             { new HttpMessageHandler() with
                 member _.SendAsync(request, cancellationToken) =
                     task {
@@ -130,15 +226,39 @@ let checkWebhookDelivery (store: PostgresPassStore) (purchase: PassPurchase) =
                         deliveries <- deliveries + 1
                         return new HttpResponseMessage(if deliveries = 1 then HttpStatusCode.ServiceUnavailable else HttpStatusCode.NoContent)
                     } }
+        use stripeTransport =
+            { new HttpMessageHandler() with
+                member _.SendAsync(request, _) =
+                    task {
+                        let sessionId =
+                            request.RequestUri.AbsolutePath.Split('/')
+                            |> Array.last
+                        let inspected =
+                            if sessionId = purchase.SessionId then
+                                purchase
+                            else
+                                { purchase with
+                                    SessionId = sessionId
+                                    UserId = purchase.UserId + "_other" }
+                        return
+                            new HttpResponseMessage(
+                                HttpStatusCode.OK,
+                                Content = new StringContent(paidSessionJson inspected, Encoding.UTF8, "application/json")
+                            )
+                    } }
         let factory =
             { new IHttpClientFactory with
-                member _.CreateClient(_) =
-                    new HttpClient(transport, false, BaseAddress = Uri("https://example.test/")) }
+                member _.CreateClient(name) =
+                    if name = "stripe-pass" then
+                        new HttpClient(stripeTransport, false, BaseAddress = Uri("https://api.stripe.com/v1/"))
+                    else
+                        new HttpClient(analyticsTransport, false, BaseAddress = Uri("https://example.test/")) }
         let services = ServiceCollection()
         services.AddGiraffe() |> ignore
         services.AddLogging() |> ignore
         services.AddSingleton<PostgresPassStore>(store) |> ignore
         services.AddSingleton<PassWebhookOptions>({ SigningSecret = Some webhookSecret }) |> ignore
+        services.AddSingleton<StripePassClient>(StripePassClient(factory, None, Some "sk_test_pass")) |> ignore
         services.AddSingleton<PassAnalyticsClient>(
             PassAnalyticsClient(factory, Some { MeasurementId = "G-TEST"; ApiSecret = "local-analytics-test" })
         ) |> ignore
@@ -165,6 +285,9 @@ let checkWebhookDelivery (store: PostgresPassStore) (purchase: PassPurchase) =
         assertEqual 204 first
         let! after = store.FindPurchase(purchase.SessionId, purchase.UserId, ct)
         assertEqual (Some purchase) after
+        let priorClock = purchase.PurchasedAt.AddMinutes(15.)
+        assertEqual true (after.Value.PurchasedAt <> priorClock)
+        assertEqual purchase.PurchasedAt after.Value.PurchasedAt
         let! retries = [| for _ in 1..3 -> deliver signature |] |> Task.WhenAll
         assertEqual [| 204; 204; 204 |] retries
         assertEqual 2 deliveries
@@ -262,6 +385,7 @@ let main _ =
                   AnalyticsClientId = None
                   AnalyticsSessionId = None }
 
+            do! checkStripeClientFixtures purchase
             do! checkWebhookDelivery passes { purchase with SessionId = purchase.SessionId + "webhook"; UserId = user + "_webhook" }
 
             let mutable creations = 0
@@ -274,7 +398,7 @@ let main _ =
             let noneExpire _ = Task.FromResult()
 
             let! first =
-                openCheckout passes user false (ops (fun _ -> Task.FromResult ViewGone) (create purchase.SessionId) noneExpire) ct
+                openCheckout passes user false (ops (fun _ -> Task.FromResult ViewUnknown) (create purchase.SessionId) noneExpire) ct
             match first with
             | CheckoutReady _ -> ()
             | other -> failwithf "Expected ready, got %A" other
@@ -299,7 +423,7 @@ let main _ =
                     passes
                     racePurchase.UserId
                     false
-                    (ops (fun _ -> Task.FromResult ViewGone) (create racePurchase.SessionId) noneExpire)
+                    (ops (fun _ -> Task.FromResult ViewUnknown) (create racePurchase.SessionId) noneExpire)
                     ct
             let grantFinished = new ManualResetEventSlim(false)
             let startInspect sessionId =
@@ -340,7 +464,7 @@ let main _ =
                     passes
                     recoveryUser
                     false
-                    (ops (fun _ -> Task.FromResult ViewGone) (create recovery.SessionId) noneExpire)
+                    (ops (fun _ -> Task.FromResult ViewUnknown) (create recovery.SessionId) noneExpire)
                     ct
             let! missed = passes.FindPurchase(recovery.SessionId, recoveryUser, ct)
             assertEqual None missed
@@ -365,7 +489,7 @@ let main _ =
                     passes
                     delayedUser
                     false
-                    (ops (fun _ -> Task.FromResult ViewGone) (create delayed.SessionId) noneExpire)
+                    (ops (fun _ -> Task.FromResult ViewUnknown) (create delayed.SessionId) noneExpire)
                     ct
             let! racedFulfill =
                 [| passes.Grant(delayed, ct)
@@ -387,9 +511,11 @@ let main _ =
 
             let failUser = user + "_fail"
             let mutable failedCreates = 0
-            let failThenCreate (attemptId: Guid, _: PassCheckoutQuote, _: PassAnalyticsIds) =
+            let failAttempts = ResizeArray<Guid>()
+            let failThenCreate (attemptId: Guid, _: PassCheckoutQuote, _: PassAnalyticsIds, _: string) =
                 task {
                     failedCreates <- failedCreates + 1
+                    failAttempts.Add attemptId
                     if failedCreates = 1 then return Abandoned
                     else
                         return
@@ -398,123 +524,239 @@ let main _ =
                                 "https://checkout.stripe.com/c/pay/retry"
                             )
                 }
+            assertEqual true (PriorPass.wouldRotateUnboundAttempt false true)
             let! failed =
-                openCheckout passes failUser false (ops (fun _ -> Task.FromResult ViewGone) failThenCreate noneExpire) ct
+                openCheckout passes failUser false (ops (fun _ -> Task.FromResult ViewUnknown) failThenCreate noneExpire) ct
             match failed with
             | CheckoutUnavailable -> ()
             | other -> failwithf "Expected unavailable after cached create failure, got %A" other
             let! retried =
-                openCheckout passes failUser false (ops (fun _ -> Task.FromResult ViewGone) failThenCreate noneExpire) ct
+                openCheckout passes failUser false (ops (fun _ -> Task.FromResult ViewUnknown) failThenCreate noneExpire) ct
             match retried with
             | CheckoutReady "https://checkout.stripe.com/c/pay/retry" -> ()
-            | other -> failwithf "Expected new attempt after create failure, got %A" other
+            | other -> failwithf "Expected retry of the same attempt after create failure, got %A" other
             assertEqual 2 failedCreates
+            assertEqual failAttempts[0] failAttempts[1]
 
             let retryUser = user + "_retry"
             let retrySession = purchase.SessionId + "retry"
             let mutable retryCreates = 0
-            let retrySameAttempt _ =
+            let retryAttempts = ResizeArray<Guid>()
+            let retryOrigins = ResizeArray<string>()
+            let retrySameAttempt (attemptId, storedQuote, _, storedOrigin) =
                 task {
                     retryCreates <- retryCreates + 1
+                    retryAttempts.Add attemptId
+                    retryOrigins.Add storedOrigin
+                    assertEqual quote storedQuote
                     if retryCreates = 1 then return RetryLater
                     else return created retrySession
                 }
             let! lost =
-                openCheckout passes retryUser false (ops (fun _ -> Task.FromResult ViewGone) retrySameAttempt noneExpire) ct
+                openCheckout passes retryUser false (ops (fun _ -> Task.FromResult ViewUnknown) retrySameAttempt noneExpire) ct
             match lost with
             | CheckoutUnavailable -> ()
             | other -> failwithf "Expected unavailable after lost create response, got %A" other
+            assertEqual true (PriorPass.wouldRotateUnboundAttempt true false)
             let! recoveredAttempt =
-                openCheckout passes retryUser false (ops (fun _ -> Task.FromResult ViewGone) retrySameAttempt noneExpire) ct
+                passes.OpenCheckout(
+                    retryUser,
+                    false,
+                    Some { quote with AmountMinor = 2900L },
+                    noAnalytics,
+                    "https://changed.example",
+                    ops (fun _ -> Task.FromResult ViewUnknown) retrySameAttempt noneExpire,
+                    ct
+                )
             match recoveredAttempt with
             | CheckoutReady url -> assertEqual ("https://checkout.stripe.com/c/pay/" + retrySession) url
             | other -> failwithf "Expected same-attempt recovery, got %A" other
             assertEqual 2 retryCreates
+            assertEqual retryAttempts[0] retryAttempts[1]
+            assertEqual appOrigin retryOrigins[1]
             let! retryGranted = passes.Grant({ purchase with SessionId = retrySession; UserId = retryUser }, ct)
             assertEqual true retryGranted
 
+            let offerDownUser = user + "_offerdown"
+            let offerDownSession = purchase.SessionId + "offerdown"
+            let mutable offerDownCreates = 0
+            let offerDownCreate _ =
+                task {
+                    offerDownCreates <- offerDownCreates + 1
+                    if offerDownCreates = 1 then return RetryLater
+                    else return created offerDownSession
+                }
+            let! _ =
+                openCheckout
+                    passes
+                    offerDownUser
+                    false
+                    (ops (fun _ -> Task.FromResult ViewUnknown) offerDownCreate noneExpire)
+                    ct
+            let! recoveredWithoutOffer =
+                passes.OpenCheckout(
+                    offerDownUser,
+                    false,
+                    None,
+                    noAnalytics,
+                    "https://changed.example",
+                    ops (fun _ -> Task.FromResult ViewUnknown) offerDownCreate noneExpire,
+                    ct
+                )
+            match recoveredWithoutOffer with
+            | CheckoutReady url -> assertEqual ("https://checkout.stripe.com/c/pay/" + offerDownSession) url
+            | other -> failwithf "Expected stored-attempt replay while the live offer is down, got %A" other
+            assertEqual 2 offerDownCreates
+            let! offerDownGrant = passes.Grant({ purchase with SessionId = offerDownSession; UserId = offerDownUser }, ct)
+            assertEqual true offerDownGrant
+
             let unboundUser = user + "_unbound"
             let unboundSession = purchase.SessionId + "unbound"
-            let boundSession = purchase.SessionId + "bound"
             let enteredCreate = new ManualResetEventSlim(false)
             let releaseCreate = new ManualResetEventSlim(false)
             let mutable unboundCreates = 0
-            let racingCreate _ =
+            let racingAttempts = ResizeArray<Guid>()
+            let racingCreate (attemptId, _, _, _) =
                 task {
                     let i = Interlocked.Increment(&unboundCreates)
+                    lock racingAttempts (fun () -> racingAttempts.Add attemptId)
                     if i = 1 then
                         enteredCreate.Set()
                         if not (releaseCreate.Wait(TimeSpan.FromSeconds 10.)) then
                             failwith "Timed out waiting to finish the first Stripe create"
                         return created unboundSession
                     elif i = 2 then return Abandoned
-                    else return created boundSession
+                    else return failwith "must not open another Stripe checkout for the same attempt"
                 }
             let! _ =
                 openCheckout
                     passes
                     unboundUser
                     false
-                    (ops (fun _ -> Task.FromResult ViewGone) (fun _ -> Task.FromResult RetryLater) noneExpire)
+                    (ops (fun _ -> Task.FromResult ViewUnknown) (fun _ -> Task.FromResult RetryLater) noneExpire)
                     ct
-            let firstCreate = openCheckout passes unboundUser false (ops (fun _ -> Task.FromResult ViewGone) racingCreate noneExpire) ct
+            let firstCreate = openCheckout passes unboundUser false (ops (fun _ -> Task.FromResult ViewUnknown) racingCreate noneExpire) ct
             if not (enteredCreate.Wait(TimeSpan.FromSeconds 10.)) then
                 failwith "First create did not start"
-            let! rotated =
-                openCheckout passes unboundUser false (ops (fun _ -> Task.FromResult ViewGone) racingCreate noneExpire) ct
+            let! concurrent =
+                openCheckout passes unboundUser false (ops (fun _ -> Task.FromResult ViewUnknown) racingCreate noneExpire) ct
             releaseCreate.Set()
             let! unboundResult = firstCreate
-            assertEqual CheckoutUnavailable unboundResult
-            assertEqual CheckoutUnavailable rotated
+            match unboundResult with
+            | CheckoutReady url -> assertEqual ("https://checkout.stripe.com/c/pay/" + unboundSession) url
+            | other -> failwithf "Expected the first create to bind, got %A" other
+            assertEqual CheckoutUnavailable concurrent
+            assertEqual 2 unboundCreates
+            assertEqual racingAttempts[0] racingAttempts[1]
             let! leaked = passes.IsRegisteredSession(unboundUser, unboundSession, ct)
-            assertEqual false leaked
+            assertEqual true leaked
             let! rebound =
-                openCheckout passes unboundUser false (ops (fun _ -> Task.FromResult ViewGone) racingCreate noneExpire) ct
+                openCheckout
+                    passes
+                    unboundUser
+                    false
+                    (ops
+                        (fun _ -> Task.FromResult(ViewOpen ("https://checkout.stripe.com/c/pay/" + unboundSession)))
+                        (fun _ -> failwith "must not create while a session is already bound")
+                        noneExpire)
+                    ct
             match rebound with
-            | CheckoutReady url -> assertEqual ("https://checkout.stripe.com/c/pay/" + boundSession) url
-            | other -> failwithf "Expected a bound replacement session, got %A" other
+            | CheckoutReady url -> assertEqual ("https://checkout.stripe.com/c/pay/" + unboundSession) url
+            | other -> failwithf "Expected to keep the bound session, got %A" other
             let! unboundGrant = passes.Grant({ purchase with SessionId = unboundSession; UserId = unboundUser }, ct)
-            assertEqual false unboundGrant
-            let! boundGrant = passes.Grant({ purchase with SessionId = boundSession; UserId = unboundUser }, ct)
-            assertEqual true boundGrant
+            assertEqual true unboundGrant
 
             let staleUser = user + "_stale"
             let staleSession = purchase.SessionId + "stale"
-            let freshSession = purchase.SessionId + "fresh"
             let mutable expired = 0
-            let mutable staleInspects = 0
             let! _ =
                 openCheckout
                     passes
                     staleUser
                     false
-                    (ops (fun _ -> Task.FromResult ViewGone) (create staleSession) noneExpire)
+                    (ops (fun _ -> Task.FromResult ViewUnknown) (create staleSession) noneExpire)
                     ct
-            let inspectThenGone _ =
-                task {
-                    staleInspects <- staleInspects + 1
-                    if staleInspects = 1 then
-                        return ViewOpen "https://checkout.stripe.com/c/pay/old"
-                    else
-                        return ViewGone
-                }
             let! stale =
                 passes.OpenCheckout(
                     staleUser,
                     false,
                     Some { quote with AmountMinor = 2900L },
                     noAnalytics,
-                    ops inspectThenGone (create freshSession) (fun _ -> task { expired <- expired + 1 }),
+                    appOrigin,
+                    ops
+                        (fun _ -> Task.FromResult(ViewOpen "https://checkout.stripe.com/c/pay/old"))
+                        (fun _ -> failwith "must not requote an open session")
+                        (fun _ -> task { expired <- expired + 1 }),
                     ct
                 )
             match stale with
-            | CheckoutReady url -> assertEqual ("https://checkout.stripe.com/c/pay/" + freshSession) url
-            | other -> failwithf "Expected a requote after confirmed expiry, got %A" other
-            assertEqual 1 expired
+            | CheckoutReady url -> assertEqual "https://checkout.stripe.com/c/pay/old" url
+            | other -> failwithf "Expected to keep the open session across a quote change, got %A" other
+            assertEqual 0 expired
             let! oldAfterRequote = passes.IsRegisteredSession(staleUser, staleSession, ct)
-            assertEqual false oldAfterRequote
-            let! freshRegistered = passes.IsRegisteredSession(staleUser, freshSession, ct)
-            assertEqual true freshRegistered
+            assertEqual true oldAfterRequote
+
+            let unknownUser = user + "_unknown"
+            let unknownSession = purchase.SessionId + "unknown"
+            let mutable unknownCreates = 0
+            let! _ =
+                openCheckout
+                    passes
+                    unknownUser
+                    false
+                    (ops (fun _ -> Task.FromResult ViewUnknown) (create unknownSession) noneExpire)
+                    ct
+            assertEqual true (PriorPass.wouldReplace (PriorPass.view "404" "unpaid" false))
+            let! unknownRequote =
+                passes.OpenCheckout(
+                    unknownUser,
+                    false,
+                    Some { quote with AmountMinor = 2900L },
+                    noAnalytics,
+                    appOrigin,
+                    ops
+                        (fun _ -> Task.FromResult ViewUnknown)
+                        (fun _ -> task { unknownCreates <- unknownCreates + 1; return created (unknownSession + "x") })
+                        (fun _ -> failwith "must not expire an unknown session"),
+                    ct
+                )
+            assertEqual CheckoutUnavailable unknownRequote
+            assertEqual 0 unknownCreates
+            let! unknownBound = passes.IsRegisteredSession(unknownUser, unknownSession, ct)
+            assertEqual true unknownBound
+            let! unknownGrant = passes.Grant({ purchase with SessionId = unknownSession; UserId = unknownUser }, ct)
+            assertEqual true unknownGrant
+
+            let expiredSessionUser = user + "_expiredsession"
+            let expiredSession = purchase.SessionId + "expiredsession"
+            let replacementSession = purchase.SessionId + "replacement"
+            let! _ =
+                openCheckout
+                    passes
+                    expiredSessionUser
+                    false
+                    (ops (fun _ -> Task.FromResult ViewUnknown) (create expiredSession) noneExpire)
+                    ct
+            let! replacedExpired =
+                passes.OpenCheckout(
+                    expiredSessionUser,
+                    false,
+                    Some quote,
+                    noAnalytics,
+                    appOrigin,
+                    ops
+                        (fun _ -> Task.FromResult ViewExpired)
+                        (create replacementSession)
+                        (fun _ -> failwith "verified expiry does not need a second expire call"),
+                    ct
+                )
+            match replacedExpired with
+            | CheckoutReady url -> assertEqual ("https://checkout.stripe.com/c/pay/" + replacementSession) url
+            | other -> failwithf "Expected a new checkout after Stripe expiry, got %A" other
+            let! oldExpiredGone = passes.IsRegisteredSession(expiredSessionUser, expiredSession, ct)
+            assertEqual false oldExpiredGone
+            let! replacementBound = passes.IsRegisteredSession(expiredSessionUser, replacementSession, ct)
+            assertEqual true replacementBound
 
             let paidRequoteUser = user + "_paidrequote"
             let paidRequote = { purchase with SessionId = purchase.SessionId + "paidrequote"; UserId = paidRequoteUser }
@@ -524,7 +766,7 @@ let main _ =
                     passes
                     paidRequoteUser
                     false
-                    (ops (fun _ -> Task.FromResult ViewGone) (create paidRequote.SessionId) noneExpire)
+                    (ops (fun _ -> Task.FromResult ViewUnknown) (create paidRequote.SessionId) noneExpire)
                     ct
             let! paidDuringExpire =
                 passes.OpenCheckout(
@@ -532,6 +774,7 @@ let main _ =
                     false,
                     Some { quote with AmountMinor = 2900L },
                     noAnalytics,
+                    appOrigin,
                     ops
                         (fun _ -> Task.FromResult(ViewPaid paidRequote))
                         (fun _ -> task { paidRequoteCreates <- paidRequoteCreates + 1; return created (paidRequote.SessionId + "x") })
@@ -552,7 +795,7 @@ let main _ =
                     passes
                     outageUser
                     false
-                    (ops (fun _ -> Task.FromResult ViewGone) (create outageSession) noneExpire)
+                    (ops (fun _ -> Task.FromResult ViewUnknown) (create outageSession) noneExpire)
                     ct
             let! outage =
                 passes.OpenCheckout(
@@ -560,13 +803,16 @@ let main _ =
                     false,
                     Some { quote with AmountMinor = 2900L },
                     noAnalytics,
+                    appOrigin,
                     ops
                         (fun _ -> Task.FromResult(ViewOpen "https://checkout.stripe.com/c/pay/outage"))
                         (fun _ -> failwith "must not create while the previous session is still open")
-                        (fun _ -> failwith "stripe expire down"),
+                        (fun _ -> failwith "must not expire an open session to requote"),
                     ct
                 )
-            assertEqual CheckoutUnavailable outage
+            match outage with
+            | CheckoutReady url -> assertEqual "https://checkout.stripe.com/c/pay/outage" url
+            | other -> failwithf "Expected to keep the open session during an expire outage, got %A" other
             let! stillBound = passes.IsRegisteredSession(outageUser, outageSession, ct)
             assertEqual true stillBound
 
@@ -582,7 +828,7 @@ let main _ =
                     passes
                     buyAgainUser
                     false
-                    (ops (fun _ -> Task.FromResult ViewGone) (create oldPass.SessionId) noneExpire)
+                    (ops (fun _ -> Task.FromResult ViewUnknown) (create oldPass.SessionId) noneExpire)
                     ct
             let! grantedOld = passes.Grant(oldPass, ct)
             assertEqual true grantedOld
@@ -610,7 +856,7 @@ let main _ =
                     passes
                     proUser
                     false
-                    (ops (fun _ -> Task.FromResult ViewGone) (create (purchase.SessionId + "pro")) noneExpire)
+                    (ops (fun _ -> Task.FromResult ViewUnknown) (create (purchase.SessionId + "pro")) noneExpire)
                     ct
             let! blockedPro =
                 openCheckout
@@ -646,7 +892,7 @@ let main _ =
                     passes
                     user
                     false
-                    (ops (fun _ -> Task.FromResult ViewGone) (create (purchase.SessionId + "extra")) noneExpire)
+                    (ops (fun _ -> Task.FromResult ViewUnknown) (create (purchase.SessionId + "extra")) noneExpire)
                     ct
             assertEqual CheckoutBlocked blocked
             let! ownerReceipt = passes.FindPurchase(purchase.SessionId, user, ct)
@@ -687,7 +933,7 @@ let main _ =
                             passes
                             expiredPurchase.UserId
                             false
-                            (ops (fun _ -> Task.FromResult ViewGone) (create expiredPurchase.SessionId) noneExpire)
+                            (ops (fun _ -> Task.FromResult ViewUnknown) (create expiredPurchase.SessionId) noneExpire)
                             ct
                     let! granted = passes.Grant(expiredPurchase, ct)
                     assertEqual true granted
@@ -700,7 +946,7 @@ let main _ =
                 }
             assertEqual SpendExhausted exhausted
 
-            printfn "Pass checks passed: serialized checkout/grant, bound Stripe retries, requote without orphaning, buy-again after expiry, paid-at clock, recovery, config, auth claims, cap, Pro overlap."
+            printfn "Pass checks passed: one live session until Stripe is definitive, replayed creates, Charge.created clock on webhook and inspect, recovery, config, auth claims, cap, Pro overlap."
         }
     run.GetAwaiter().GetResult()
     0
