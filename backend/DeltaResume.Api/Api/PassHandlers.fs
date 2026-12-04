@@ -167,18 +167,40 @@ module PassHandlers =
                             let ops =
                                 { Inspect = fun sessionId -> stripe.InspectCheckout(sessionId, ct)
                                   Create =
-                                    fun (attemptId, storedQuote, storedAnalytics) ->
-                                        stripe.CreateCheckout(userId, storedQuote, storedAnalytics, attemptId, ct)
+                                    fun (attemptId, storedQuote, storedAnalytics, storedOrigin) ->
+                                        stripe.CreateCheckout(
+                                            userId,
+                                            storedQuote,
+                                            storedAnalytics,
+                                            storedOrigin,
+                                            attemptId,
+                                            ct
+                                        )
                                   Expire = fun sessionId -> stripe.ExpireCheckout(sessionId, ct) }
 
-                            match! stripe.GetOffer(ct) with
-                            | None when plan = ProPlan -> return! conflict next ctx
+                            let! offer =
+                                task {
+                                    try
+                                        return! stripe.GetOffer(ct)
+                                    with ex when not ct.IsCancellationRequested ->
+                                        logError ctx "Failed to get the Stripe pass offer during checkout" ex
+                                        return None
+                                }
+
+                            let respond result =
+                                match result with
+                                | CheckoutReady url -> json {| Url = url |} next ctx
+                                | CheckoutBlocked -> conflict next ctx
+                                | CheckoutPending -> pending next ctx
+                                | CheckoutUnavailable -> notFound next ctx
+
+                            match offer with
                             | None ->
-                                match! store.OpenCheckout(userId, (plan = ProPlan), None, attribution, ops, ct) with
+                                let! result =
+                                    store.OpenCheckout(userId, (plan = ProPlan), None, attribution, stripe.AppOrigin, ops, ct)
+                                match result with
                                 | CheckoutReady _ -> return! notFound next ctx
-                                | CheckoutBlocked -> return! conflict next ctx
-                                | CheckoutPending -> return! pending next ctx
-                                | CheckoutUnavailable -> return! notFound next ctx
+                                | other -> return! respond other
                             | Some(amount, currency) ->
                                 match clientQuote with
                                 | None -> return! invalidRequest next ctx
@@ -186,12 +208,17 @@ module PassHandlers =
                                     return! quoteConflict next ctx
                                 | Some _ ->
                                     let quote = { PriceId = stripe.PriceId; AmountMinor = amount }
-
-                                    match! store.OpenCheckout(userId, (plan = ProPlan), Some quote, attribution, ops, ct) with
-                                    | CheckoutReady url -> return! json {| Url = url |} next ctx
-                                    | CheckoutBlocked -> return! conflict next ctx
-                                    | CheckoutPending -> return! pending next ctx
-                                    | CheckoutUnavailable -> return! notFound next ctx
+                                    let! result =
+                                        store.OpenCheckout(
+                                            userId,
+                                            (plan = ProPlan),
+                                            Some quote,
+                                            attribution,
+                                            stripe.AppOrigin,
+                                            ops,
+                                            ct
+                                        )
+                                    return! respond result
                     with ex when not ctx.RequestAborted.IsCancellationRequested && not (ex :? BadHttpRequestException) ->
                         logError ctx "Failed to create a Stripe pass checkout" ex
                         return! unavailable next ctx
@@ -260,13 +287,23 @@ module PassHandlers =
                         match StripePass.readWebhook DateTimeOffset.UtcNow secret signature (body.ToArray()) with
                         | Invalid -> return! invalid next ctx
                         | Ignore -> return! setStatusCode StatusCodes.Status204NoContent next ctx
-                        | Paid purchase ->
+                        | Paid(sessionId, userId) ->
                             let store = ctx.RequestServices.GetRequiredService<PostgresPassStore>()
                             let analytics = ctx.RequestServices.GetRequiredService<PassAnalyticsClient>()
+                            let stripe = ctx.RequestServices.GetRequiredService<StripePassClient>()
 
                             try
-                                let! _ = fulfill ctx store analytics purchase ct
-                                return! setStatusCode StatusCodes.Status204NoContent next ctx
+                                match! stripe.InspectCheckout(sessionId, ct) with
+                                | ViewPaid purchase when purchase.UserId = userId ->
+                                    let! _ = fulfill ctx store analytics purchase ct
+                                    return! setStatusCode StatusCodes.Status204NoContent next ctx
+                                | ViewPaid purchase ->
+                                    do! store.RecordMismatch(sessionId, Some purchase.UserId, "webhook_user_mismatch", ct)
+                                    return! setStatusCode StatusCodes.Status204NoContent next ctx
+                                | ViewUnknown
+                                | ViewPendingPayment -> return! unavailable next ctx
+                                | ViewOpen _
+                                | ViewExpired -> return! setStatusCode StatusCodes.Status204NoContent next ctx
                             with ex when not ct.IsCancellationRequested ->
                                 logError ctx "Failed to process a Stripe pass webhook" ex
                                 return! unavailable next ctx

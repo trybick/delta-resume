@@ -267,7 +267,8 @@ type StripeCheckoutView =
     | ViewOpen of url: string
     | ViewPaid of PassPurchase
     | ViewPendingPayment
-    | ViewGone
+    | ViewExpired
+    | ViewUnknown
 
 type PassCreateResult =
     | Created of sessionId: string * url: string
@@ -276,7 +277,7 @@ type PassCreateResult =
 
 type PassCheckoutOps =
     { Inspect: string -> Task<StripeCheckoutView>
-      Create: Guid * PassCheckoutQuote * PassAnalyticsIds -> Task<PassCreateResult>
+      Create: Guid * PassCheckoutQuote * PassAnalyticsIds * string -> Task<PassCreateResult>
       Expire: string -> Task<unit> }
 
 type CreditStore =

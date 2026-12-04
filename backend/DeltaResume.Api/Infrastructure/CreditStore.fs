@@ -27,6 +27,7 @@ type private PassCheckoutRow =
       AmountMinor: int64
       AnalyticsClientId: string
       AnalyticsSessionId: string
+      AppOrigin: string
       SessionId: string }
 
 type PassCheckoutResult =
@@ -37,8 +38,8 @@ type PassCheckoutResult =
 
 type private CheckoutDecision =
     | Decided of PassCheckoutResult
-    | Reconcile of sessionId: string * attemptId: Guid * replaceIfStale: bool
-    | Create of attemptId: Guid * quote: PassCheckoutQuote * analytics: PassAnalyticsIds
+    | Reconcile of sessionId: string * attemptId: Guid
+    | Create of attemptId: Guid * quote: PassCheckoutQuote * analytics: PassAnalyticsIds * origin: string
     | ExpireAndBlock of sessionId: string option
 
 type PostgresPassStore(connectionString: string) =
@@ -52,7 +53,8 @@ type PostgresPassStore(connectionString: string) =
     let checkoutColumns =
         """user_id AS "UserId", attempt_id AS "AttemptId", price_id AS "PriceId",
            amount_minor AS "AmountMinor", analytics_client_id AS "AnalyticsClientId",
-           analytics_session_id AS "AnalyticsSessionId", session_id AS "SessionId" """
+           analytics_session_id AS "AnalyticsSessionId", app_origin AS "AppOrigin",
+           session_id AS "SessionId" """
 
     let toPurchase (row: PassPurchaseRow) : PassPurchase =
         { SessionId = row.SessionId
@@ -123,15 +125,16 @@ type PostgresPassStore(connectionString: string) =
         (attemptId: Guid)
         (quote: PassCheckoutQuote)
         (analytics: PassAnalyticsIds)
+        origin
         ct
         =
         connection.ExecuteAsync(
             CommandDefinition(
                 """
                 INSERT INTO pass_checkouts
-                    (user_id, attempt_id, price_id, amount_minor, currency, analytics_client_id, analytics_session_id, session_id)
+                    (user_id, attempt_id, price_id, amount_minor, currency, analytics_client_id, analytics_session_id, app_origin, session_id)
                 VALUES
-                    (@UserId, @AttemptId, @PriceId, @AmountMinor, 'USD', @ClientId, @SessionAnalytics, NULL)
+                    (@UserId, @AttemptId, @PriceId, @AmountMinor, 'USD', @ClientId, @SessionAnalytics, @Origin, NULL)
                 ON CONFLICT (user_id) DO UPDATE SET
                     attempt_id = EXCLUDED.attempt_id,
                     price_id = EXCLUDED.price_id,
@@ -139,6 +142,7 @@ type PostgresPassStore(connectionString: string) =
                     currency = EXCLUDED.currency,
                     analytics_client_id = EXCLUDED.analytics_client_id,
                     analytics_session_id = EXCLUDED.analytics_session_id,
+                    app_origin = EXCLUDED.app_origin,
                     session_id = NULL
                 """,
                 {| UserId = userId
@@ -146,7 +150,8 @@ type PostgresPassStore(connectionString: string) =
                    PriceId = quote.PriceId
                    AmountMinor = quote.AmountMinor
                    ClientId = analytics.ClientId |> Option.toObj
-                   SessionAnalytics = analytics.SessionId |> Option.toObj |},
+                   SessionAnalytics = analytics.SessionId |> Option.toObj
+                   Origin = origin |},
                 transaction,
                 cancellationToken = ct
             )
@@ -174,6 +179,9 @@ type PostgresPassStore(connectionString: string) =
     let rowAnalytics (row: PassCheckoutRow) : PassAnalyticsIds =
         { ClientId = Option.ofObj row.AnalyticsClientId
           SessionId = Option.ofObj row.AnalyticsSessionId }
+
+    let rowOrigin (row: PassCheckoutRow) fallback =
+        if String.IsNullOrWhiteSpace row.AppOrigin then fallback else row.AppOrigin
 
     let isExpired (purchase: PassPurchase) =
         PassPurchase.expiresAt purchase <= DateTimeOffset.UtcNow
@@ -224,9 +232,6 @@ type PostgresPassStore(connectionString: string) =
                         )
                     )
         }
-
-    let matchesQuote (row: PassCheckoutRow) (quote: PassCheckoutQuote) =
-        row.PriceId = quote.PriceId && row.AmountMinor = quote.AmountMinor
 
     member _.FindActive(userId: string, now: DateTimeOffset, ct: CancellationToken) =
         task {
@@ -320,6 +325,7 @@ type PostgresPassStore(connectionString: string) =
             isPro: bool,
             quote: PassCheckoutQuote option,
             analytics: PassAnalyticsIds,
+            origin: string,
             ops: PassCheckoutOps,
             ct: CancellationToken
         )
@@ -346,26 +352,24 @@ type PostgresPassStore(connectionString: string) =
                             return ExpireAndBlock sessionId
                         else
                             match row, sessionId, attemptId, quote with
-                            | Some current, Some sid, Some aid, Some requested when matchesQuote current requested ->
-                                return Reconcile(sid, aid, false)
-                            | Some _, Some sid, Some aid, Some _ ->
-                                return Reconcile(sid, aid, true)
-                            | Some current, Some sid, Some aid, None ->
-                                return Reconcile(sid, aid, false)
-                            | Some current, None, Some aid, Some requested when matchesQuote current requested ->
-                                return Create(aid, rowQuote current, rowAnalytics current)
-                            | Some _, None, _, Some requested ->
-                                let attemptId = newAttempt ()
-                                let! _ = saveAttempt connection transaction userId attemptId requested analytics ct
-                                return Create(attemptId, requested, analytics)
+                            | Some _, Some sid, Some aid, _ -> return Reconcile(sid, aid)
+                            | Some current, None, Some aid, _ ->
+                                return
+                                    Create(aid, rowQuote current, rowAnalytics current, rowOrigin current origin)
                             | None, _, _, Some requested ->
                                 let attemptId = newAttempt ()
-                                let! _ = saveAttempt connection transaction userId attemptId requested analytics ct
-                                return Create(attemptId, requested, analytics)
+                                let! _ =
+                                    saveAttempt connection transaction userId attemptId requested analytics origin ct
+                                return Create(attemptId, requested, analytics, origin)
                             | _ -> return Decided CheckoutUnavailable
                     })
 
-            let bindCreated (attemptId: Guid) (storedQuote: PassCheckoutQuote) (storedAnalytics: PassAnalyticsIds) =
+            let bindCreated
+                (attemptId: Guid)
+                (storedQuote: PassCheckoutQuote)
+                (storedAnalytics: PassAnalyticsIds)
+                storedOrigin
+                =
                 task {
                     let! alreadyActive =
                         withUserLock userId ct (fun connection transaction ->
@@ -374,31 +378,9 @@ type PostgresPassStore(connectionString: string) =
                     if alreadyActive then
                         return CheckoutBlocked
                     else
-                        match! ops.Create(attemptId, storedQuote, storedAnalytics) with
-                        | RetryLater -> return CheckoutUnavailable
-                        | Abandoned ->
-                            let! _ =
-                                withUserLock userId ct (fun connection transaction ->
-                                    task {
-                                        let! row = loadCheckout connection transaction userId ct
-                                        let stillUnbound =
-                                            row
-                                            |> Option.exists (fun current ->
-                                                current.AttemptId = attemptId.ToString("N")
-                                                && Option.ofObj current.SessionId |> Option.isNone)
-
-                                        if stillUnbound then
-                                            match quote with
-                                            | Some requested ->
-                                                let replacement = newAttempt ()
-                                                let! _ =
-                                                    saveAttempt connection transaction userId replacement requested analytics ct
-                                                return ()
-                                            | None -> return ()
-                                        else
-                                            return ()
-                                    })
-                            return CheckoutUnavailable
+                        match! ops.Create(attemptId, storedQuote, storedAnalytics, storedOrigin) with
+                        | RetryLater
+                        | Abandoned -> return CheckoutUnavailable
                         | Created(sessionId, url) ->
                             return!
                                 withUserLock userId ct (fun connection transaction ->
@@ -444,16 +426,17 @@ type PostgresPassStore(connectionString: string) =
                                             && current.SessionId = sessionId)
                                     then
                                         let next = newAttempt ()
-                                        let! _ = saveAttempt connection transaction userId next requested analytics ct
-                                        return Create(next, requested, analytics)
+                                        let! _ =
+                                            saveAttempt connection transaction userId next requested analytics origin ct
+                                        return Create(next, requested, analytics, origin)
                                     else
                                         return Decided CheckoutUnavailable
                                 })
 
                         match replacement with
                         | Decided result -> return result
-                        | Create(next, storedQuote, storedAnalytics) ->
-                            return! bindCreated next storedQuote storedAnalytics
+                        | Create(next, storedQuote, storedAnalytics, storedOrigin) ->
+                            return! bindCreated next storedQuote storedAnalytics storedOrigin
                         | _ -> return CheckoutUnavailable
                 }
 
@@ -474,12 +457,12 @@ type PostgresPassStore(connectionString: string) =
                             return! tryReplace sessionId attemptId
                 }
 
-            let reconcile (sessionId: string) (attemptId: Guid) (replaceIfStale: bool) =
+            let reconcile (sessionId: string) (attemptId: Guid) =
                 task {
                     match! ops.Inspect sessionId with
                     | ViewPaid purchase -> return! fulfillPaid purchase sessionId attemptId
                     | ViewPendingPayment -> return CheckoutPending
-                    | ViewOpen url when not replaceIfStale ->
+                    | ViewOpen url ->
                         return!
                             withUserLock userId ct (fun connection transaction ->
                                 task {
@@ -498,25 +481,8 @@ type PostgresPassStore(connectionString: string) =
                                     else
                                         return CheckoutUnavailable
                                 })
-                    | ViewOpen _ ->
-                        let! expired =
-                            task {
-                                try
-                                    do! ops.Expire sessionId
-                                    return true
-                                with _ ->
-                                    return false
-                            }
-
-                        if not expired then
-                            return CheckoutUnavailable
-                        else
-                            match! ops.Inspect sessionId with
-                            | ViewGone -> return! tryReplace sessionId attemptId
-                            | ViewPaid purchase -> return! fulfillPaid purchase sessionId attemptId
-                            | ViewPendingPayment -> return CheckoutPending
-                            | ViewOpen _ -> return CheckoutUnavailable
-                    | ViewGone -> return! tryReplace sessionId attemptId
+                    | ViewExpired -> return! tryReplace sessionId attemptId
+                    | ViewUnknown -> return CheckoutUnavailable
                 }
 
             match decision with
@@ -536,10 +502,9 @@ type PostgresPassStore(connectionString: string) =
                     | _ -> ()
                 | None -> ()
                 return CheckoutBlocked
-            | Create(attemptId, storedQuote, storedAnalytics) ->
-                return! bindCreated attemptId storedQuote storedAnalytics
-            | Reconcile(sessionId, attemptId, replaceIfStale) ->
-                return! reconcile sessionId attemptId replaceIfStale
+            | Create(attemptId, storedQuote, storedAnalytics, storedOrigin) ->
+                return! bindCreated attemptId storedQuote storedAnalytics storedOrigin
+            | Reconcile(sessionId, attemptId) -> return! reconcile sessionId attemptId
         }
 
     member _.DeliverPurchase(sessionId: string, send: PassPurchase -> Task<unit>, ct: CancellationToken) =
