@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useAuth } from '@clerk/clerk-react';
 import { Alert, Button, Paper, SegmentedControl, Skeleton, Stack, Text } from '@mantine/core';
-import { getGaAttribution } from '../lib/analytics';
 import { ApiError, getPassOffer, startPassCheckout } from '../lib/api';
+import { rememberPendingPassReceipt } from '../lib/passPendingReceipt';
 
 type PaidPlanOptionsProps = {
   allowPass: boolean;
@@ -15,15 +16,12 @@ type OfferState =
 
 const PassCheckout = ({
   price,
-  value,
-  currency,
   onCreditsChange,
 }: {
   price: string;
-  value: number;
-  currency: string;
   onCreditsChange: () => void;
 }) => {
+  const { userId } = useAuth();
   const [isStarting, setIsStarting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const checkoutRef = useRef<AbortController | null>(null);
@@ -52,10 +50,9 @@ const PassCheckout = ({
     setError(null);
     let redirected = false;
     try {
-      const attribution = await getGaAttribution();
+      const { url, sessionId } = await startPassCheckout(controller.signal);
       if (controller.signal.aborted) return;
-      const { url } = await startPassCheckout({ ...attribution, value, currency }, controller.signal);
-      if (controller.signal.aborted) return;
+      if (userId) rememberPendingPassReceipt(userId, sessionId);
       window.location.assign(url);
       redirected = true;
     } catch (error) {
@@ -174,12 +171,7 @@ const AvailablePaidPlans = ({
         />
       )}
       {offer.kind === 'available' && selected === 'pass' ? (
-        <PassCheckout
-          price={offer.price}
-          value={offer.value}
-          currency={offer.currency}
-          onCreditsChange={onCreditsChange}
-        />
+        <PassCheckout price={offer.price} onCreditsChange={onCreditsChange} />
       ) : (
         (offer.kind !== 'loading' || selected === 'pro') && children
       )}

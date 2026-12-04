@@ -19,29 +19,6 @@ type private PassPurchaseRow =
       AnalyticsSessionId: string
       AnalyticsSentAt: Nullable<DateTimeOffset> }
 
-[<CLIMutable>]
-type private PassCheckoutRow =
-    { UserId: string
-      AttemptId: string
-      PriceId: string
-      AmountMinor: int64
-      AnalyticsClientId: string
-      AnalyticsSessionId: string
-      AppOrigin: string
-      SessionId: string }
-
-type PassCheckoutResult =
-    | CheckoutReady of url: string
-    | CheckoutBlocked
-    | CheckoutPending
-    | CheckoutUnavailable
-
-type private CheckoutDecision =
-    | Decided of PassCheckoutResult
-    | Reconcile of sessionId: string * attemptId: Guid
-    | Create of attemptId: Guid * quote: PassCheckoutQuote * analytics: PassAnalyticsIds * origin: string
-    | ExpireAndBlock of sessionId: string option
-
 type PostgresPassStore(connectionString: string) =
 
     let columns =
@@ -49,12 +26,6 @@ type PostgresPassStore(connectionString: string) =
            amount_minor AS "AmountMinor", currency AS "Currency",
            analytics_client_id AS "AnalyticsClientId", analytics_session_id AS "AnalyticsSessionId",
            analytics_sent_at AS "AnalyticsSentAt" """
-
-    let checkoutColumns =
-        """user_id AS "UserId", attempt_id AS "AttemptId", price_id AS "PriceId",
-           amount_minor AS "AmountMinor", analytics_client_id AS "AnalyticsClientId",
-           analytics_session_id AS "AnalyticsSessionId", app_origin AS "AppOrigin",
-           session_id AS "SessionId" """
 
     let toPurchase (row: PassPurchaseRow) : PassPurchase =
         { SessionId = row.SessionId
@@ -65,133 +36,7 @@ type PostgresPassStore(connectionString: string) =
           AnalyticsClientId = Option.ofObj row.AnalyticsClientId
           AnalyticsSessionId = Option.ofObj row.AnalyticsSessionId }
 
-    let withUserLock (userId: string) (ct: CancellationToken) (work: NpgsqlConnection -> NpgsqlTransaction -> Task<'T>) =
-        task {
-            use connection = new NpgsqlConnection(connectionString)
-            do! connection.OpenAsync(ct)
-            use! transaction = connection.BeginTransactionAsync(ct)
-
-            let! _ =
-                connection.ExecuteAsync(
-                    CommandDefinition(
-                        "SELECT pg_advisory_xact_lock(hashtextextended('pass-checkout:' || @UserId, 0))",
-                        {| UserId = userId |},
-                        transaction,
-                        cancellationToken = ct
-                    )
-                )
-
-            let! result = work connection transaction
-            do! transaction.CommitAsync(ct)
-            return result
-        }
-
-    let hasActive (connection: NpgsqlConnection) (transaction: NpgsqlTransaction) userId ct =
-        connection.ExecuteScalarAsync<bool>(
-            CommandDefinition(
-                """
-                SELECT EXISTS (
-                    SELECT 1 FROM pass_purchases
-                    WHERE user_id = @UserId
-                      AND purchased_at <= clock_timestamp()
-                      AND expires_at > clock_timestamp()
-                )
-                """,
-                {| UserId = userId |},
-                transaction,
-                cancellationToken = ct
-            )
-        )
-
-    let loadCheckout (connection: NpgsqlConnection) (transaction: NpgsqlTransaction) userId ct =
-        task {
-            let! row =
-                connection.QuerySingleOrDefaultAsync<PassCheckoutRow>(
-                    CommandDefinition(
-                        $"SELECT {checkoutColumns} FROM pass_checkouts WHERE user_id = @UserId",
-                        {| UserId = userId |},
-                        transaction,
-                        cancellationToken = ct
-                    )
-                )
-
-            return if isNull (box row) then None else Some row
-        }
-
-    let saveAttempt
-        (connection: NpgsqlConnection)
-        (transaction: NpgsqlTransaction)
-        userId
-        (attemptId: Guid)
-        (quote: PassCheckoutQuote)
-        (analytics: PassAnalyticsIds)
-        origin
-        ct
-        =
-        connection.ExecuteAsync(
-            CommandDefinition(
-                """
-                INSERT INTO pass_checkouts
-                    (user_id, attempt_id, price_id, amount_minor, currency, analytics_client_id, analytics_session_id, app_origin, session_id)
-                VALUES
-                    (@UserId, @AttemptId, @PriceId, @AmountMinor, 'USD', @ClientId, @SessionAnalytics, @Origin, NULL)
-                ON CONFLICT (user_id) DO UPDATE SET
-                    attempt_id = EXCLUDED.attempt_id,
-                    price_id = EXCLUDED.price_id,
-                    amount_minor = EXCLUDED.amount_minor,
-                    currency = EXCLUDED.currency,
-                    analytics_client_id = EXCLUDED.analytics_client_id,
-                    analytics_session_id = EXCLUDED.analytics_session_id,
-                    app_origin = EXCLUDED.app_origin,
-                    session_id = NULL
-                """,
-                {| UserId = userId
-                   AttemptId = attemptId.ToString("N")
-                   PriceId = quote.PriceId
-                   AmountMinor = quote.AmountMinor
-                   ClientId = analytics.ClientId |> Option.toObj
-                   SessionAnalytics = analytics.SessionId |> Option.toObj
-                   Origin = origin |},
-                transaction,
-                cancellationToken = ct
-            )
-        )
-
-    let bindSession (connection: NpgsqlConnection) (transaction: NpgsqlTransaction) userId (attemptId: Guid) sessionId ct =
-        connection.ExecuteAsync(
-            CommandDefinition(
-                """
-                UPDATE pass_checkouts
-                SET session_id = @SessionId
-                WHERE user_id = @UserId AND attempt_id = @AttemptId
-                """,
-                {| UserId = userId
-                   AttemptId = attemptId.ToString("N")
-                   SessionId = sessionId |},
-                transaction,
-                cancellationToken = ct
-            )
-        )
-
-    let rowQuote (row: PassCheckoutRow) : PassCheckoutQuote =
-        { PriceId = row.PriceId; AmountMinor = row.AmountMinor }
-
-    let rowAnalytics (row: PassCheckoutRow) : PassAnalyticsIds =
-        { ClientId = Option.ofObj row.AnalyticsClientId
-          SessionId = Option.ofObj row.AnalyticsSessionId }
-
-    let rowOrigin (row: PassCheckoutRow) fallback =
-        if String.IsNullOrWhiteSpace row.AppOrigin then fallback else row.AppOrigin
-
-    let isExpired (purchase: PassPurchase) =
-        PassPurchase.expiresAt purchase <= DateTimeOffset.UtcNow
-
-    let grantCore
-        (connection: NpgsqlConnection)
-        (transaction: NpgsqlTransaction)
-        (purchase: PassPurchase)
-        ct
-        =
+    let grantCore (connection: NpgsqlConnection) (purchase: PassPurchase) ct =
         task {
             let! inserted =
                 connection.ExecuteAsync(
@@ -200,10 +45,8 @@ type PostgresPassStore(connectionString: string) =
                         INSERT INTO pass_purchases
                             (session_id, user_id, purchased_at, expires_at, amount_minor, currency,
                              analytics_client_id, analytics_session_id)
-                        SELECT @SessionId, @UserId, @PurchasedAt, @ExpiresAt, @AmountMinor, @Currency, @ClientId, @SessionAnalytics
-                        WHERE EXISTS (
-                            SELECT 1 FROM pass_checkouts WHERE user_id = @UserId AND session_id = @SessionId
-                        )
+                        VALUES
+                            (@SessionId, @UserId, @PurchasedAt, @ExpiresAt, @AmountMinor, @Currency, @ClientId, @SessionAnalytics)
                         ON CONFLICT (session_id) DO NOTHING
                         """,
                         {| SessionId = purchase.SessionId
@@ -214,7 +57,6 @@ type PostgresPassStore(connectionString: string) =
                            Currency = purchase.Currency
                            ClientId = purchase.AnalyticsClientId |> Option.toObj
                            SessionAnalytics = purchase.AnalyticsSessionId |> Option.toObj |},
-                        transaction,
                         cancellationToken = ct
                     )
                 )
@@ -227,7 +69,6 @@ type PostgresPassStore(connectionString: string) =
                         CommandDefinition(
                             "SELECT EXISTS (SELECT 1 FROM pass_purchases WHERE session_id = @SessionId AND user_id = @UserId)",
                             {| SessionId = purchase.SessionId; UserId = purchase.UserId |},
-                            transaction,
                             cancellationToken = ct
                         )
                     )
@@ -258,7 +99,10 @@ type PostgresPassStore(connectionString: string) =
         }
 
     member _.Grant(purchase: PassPurchase, ct: CancellationToken) =
-        withUserLock purchase.UserId ct (fun connection transaction -> grantCore connection transaction purchase ct)
+        task {
+            use connection = new NpgsqlConnection(connectionString)
+            return! grantCore connection purchase ct
+        }
 
     member _.FindPurchase(sessionId: string, userId: string, ct: CancellationToken) =
         task {
@@ -272,19 +116,6 @@ type PostgresPassStore(connectionString: string) =
                     )
                 )
             return if isNull (box row) then None else Some(toPurchase row)
-        }
-
-    member _.IsRegisteredSession(userId: string, sessionId: string, ct: CancellationToken) =
-        task {
-            use connection = new NpgsqlConnection(connectionString)
-            return!
-                connection.ExecuteScalarAsync<bool>(
-                    CommandDefinition(
-                        "SELECT EXISTS (SELECT 1 FROM pass_checkouts WHERE user_id = @UserId AND session_id = @SessionId)",
-                        {| UserId = userId; SessionId = sessionId |},
-                        cancellationToken = ct
-                    )
-                )
         }
 
     member _.RecordMismatch(sessionId: string, userId: string option, reason: string, ct: CancellationToken) =
@@ -317,194 +148,6 @@ type PostgresPassStore(connectionString: string) =
                         cancellationToken = ct
                     )
                 )
-        }
-
-    member this.OpenCheckout
-        (
-            userId: string,
-            isPro: bool,
-            quote: PassCheckoutQuote option,
-            analytics: PassAnalyticsIds,
-            origin: string,
-            ops: PassCheckoutOps,
-            ct: CancellationToken
-        )
-        =
-        task {
-            let newAttempt () = Guid.NewGuid()
-
-            let parseAttempt (value: string) =
-                match Guid.TryParse value with
-                | true, id -> Some id
-                | _ -> None
-
-            let! decision =
-                withUserLock userId ct (fun connection transaction ->
-                    task {
-                        let! active = hasActive connection transaction userId ct
-                        let! row = loadCheckout connection transaction userId ct
-                        let sessionId = row |> Option.bind (fun item -> Option.ofObj item.SessionId)
-                        let attemptId = row |> Option.bind (fun item -> parseAttempt item.AttemptId)
-
-                        if active then
-                            return Decided CheckoutBlocked
-                        elif isPro then
-                            return ExpireAndBlock sessionId
-                        else
-                            match row, sessionId, attemptId, quote with
-                            | Some _, Some sid, Some aid, _ -> return Reconcile(sid, aid)
-                            | Some current, None, Some aid, _ ->
-                                return
-                                    Create(aid, rowQuote current, rowAnalytics current, rowOrigin current origin)
-                            | None, _, _, Some requested ->
-                                let attemptId = newAttempt ()
-                                let! _ =
-                                    saveAttempt connection transaction userId attemptId requested analytics origin ct
-                                return Create(attemptId, requested, analytics, origin)
-                            | _ -> return Decided CheckoutUnavailable
-                    })
-
-            let bindCreated
-                (attemptId: Guid)
-                (storedQuote: PassCheckoutQuote)
-                (storedAnalytics: PassAnalyticsIds)
-                storedOrigin
-                =
-                task {
-                    let! alreadyActive =
-                        withUserLock userId ct (fun connection transaction ->
-                            hasActive connection transaction userId ct)
-
-                    if alreadyActive then
-                        return CheckoutBlocked
-                    else
-                        match! ops.Create(attemptId, storedQuote, storedAnalytics, storedOrigin) with
-                        | RetryLater
-                        | Abandoned -> return CheckoutUnavailable
-                        | Created(sessionId, url) ->
-                            return!
-                                withUserLock userId ct (fun connection transaction ->
-                                    task {
-                                        let! active = hasActive connection transaction userId ct
-                                        let! row = loadCheckout connection transaction userId ct
-
-                                        if active then
-                                            return CheckoutBlocked
-                                        else
-                                            let! bound =
-                                                bindSession connection transaction userId attemptId sessionId ct
-
-                                            if bound = 1 then
-                                                return CheckoutReady url
-                                            elif
-                                                row
-                                                |> Option.exists (fun current -> current.SessionId = sessionId)
-                                            then
-                                                return CheckoutReady url
-                                            else
-                                                return CheckoutUnavailable
-                                    })
-                }
-
-            let tryReplace (sessionId: string) (attemptId: Guid) =
-                task {
-                    match quote with
-                    | None -> return CheckoutUnavailable
-                    | Some requested ->
-                        let! replacement =
-                            withUserLock userId ct (fun connection transaction ->
-                                task {
-                                    let! active = hasActive connection transaction userId ct
-                                    let! row = loadCheckout connection transaction userId ct
-
-                                    if active then
-                                        return Decided CheckoutBlocked
-                                    elif
-                                        row
-                                        |> Option.exists (fun current ->
-                                            current.AttemptId = attemptId.ToString("N")
-                                            && current.SessionId = sessionId)
-                                    then
-                                        let next = newAttempt ()
-                                        let! _ =
-                                            saveAttempt connection transaction userId next requested analytics origin ct
-                                        return Create(next, requested, analytics, origin)
-                                    else
-                                        return Decided CheckoutUnavailable
-                                })
-
-                        match replacement with
-                        | Decided result -> return result
-                        | Create(next, storedQuote, storedAnalytics, storedOrigin) ->
-                            return! bindCreated next storedQuote storedAnalytics storedOrigin
-                        | _ -> return CheckoutUnavailable
-                }
-
-            let fulfillPaid (purchase: PassPurchase) (sessionId: string) (attemptId: Guid) =
-                task {
-                    if purchase.UserId <> userId then
-                        return CheckoutUnavailable
-                    else
-                        let! granted =
-                            withUserLock userId ct (fun connection transaction ->
-                                grantCore connection transaction purchase ct)
-
-                        if not granted then
-                            return CheckoutUnavailable
-                        elif not (isExpired purchase) then
-                            return CheckoutPending
-                        else
-                            return! tryReplace sessionId attemptId
-                }
-
-            let reconcile (sessionId: string) (attemptId: Guid) =
-                task {
-                    match! ops.Inspect sessionId with
-                    | ViewPaid purchase -> return! fulfillPaid purchase sessionId attemptId
-                    | ViewPendingPayment -> return CheckoutPending
-                    | ViewOpen url ->
-                        return!
-                            withUserLock userId ct (fun connection transaction ->
-                                task {
-                                    let! active = hasActive connection transaction userId ct
-                                    let! row = loadCheckout connection transaction userId ct
-
-                                    if active then
-                                        return CheckoutBlocked
-                                    elif
-                                        row
-                                        |> Option.exists (fun current ->
-                                            current.AttemptId = attemptId.ToString("N")
-                                            && current.SessionId = sessionId)
-                                    then
-                                        return CheckoutReady url
-                                    else
-                                        return CheckoutUnavailable
-                                })
-                    | ViewExpired -> return! tryReplace sessionId attemptId
-                    | ViewUnknown -> return CheckoutUnavailable
-                }
-
-            match decision with
-            | Decided result -> return result
-            | ExpireAndBlock sessionId ->
-                match sessionId with
-                | Some id ->
-                    match! ops.Inspect id with
-                    | ViewPaid purchase when purchase.UserId = userId ->
-                        let! _ = this.Grant(purchase, ct)
-                        ()
-                    | ViewOpen _ ->
-                        try
-                            do! ops.Expire id
-                        with _ ->
-                            ()
-                    | _ -> ()
-                | None -> ()
-                return CheckoutBlocked
-            | Create(attemptId, storedQuote, storedAnalytics, storedOrigin) ->
-                return! bindCreated attemptId storedQuote storedAnalytics storedOrigin
-            | Reconcile(sessionId, attemptId) -> return! reconcile sessionId attemptId
         }
 
     member _.DeliverPurchase(sessionId: string, send: PassPurchase -> Task<unit>, ct: CancellationToken) =

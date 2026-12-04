@@ -255,30 +255,10 @@ type PassPurchase =
 module PassPurchase =
     let expiresAt (purchase: PassPurchase) = purchase.PurchasedAt.AddDays(30.)
 
-type PassCheckoutQuote =
-    { PriceId: string
-      AmountMinor: int64 }
-
-type PassAnalyticsIds =
-    { ClientId: string option
-      SessionId: string option }
-
-type StripeCheckoutView =
-    | ViewOpen of url: string
-    | ViewPaid of PassPurchase
-    | ViewPendingPayment
-    | ViewExpired
-    | ViewUnknown
-
 type PassCreateResult =
     | Created of sessionId: string * url: string
     | RetryLater
-    | Abandoned
-
-type PassCheckoutOps =
-    { Inspect: string -> Task<StripeCheckoutView>
-      Create: Guid * PassCheckoutQuote * PassAnalyticsIds * string -> Task<PassCreateResult>
-      Expire: string -> Task<unit> }
+    | Unavailable
 
 type CreditStore =
     abstract member FindActivePass:
