@@ -88,34 +88,7 @@ module Schema =
             CREATE INDEX IF NOT EXISTS idx_pass_purchases_user_expiry
                 ON pass_purchases (user_id, expires_at);
 
-            -- One-time migrate from the unused v1 checkout table (session_id NOT NULL, no attempt_id).
-            DO $$
-            BEGIN
-                IF EXISTS (
-                    SELECT 1 FROM information_schema.tables
-                    WHERE table_schema = 'public' AND table_name = 'pass_checkouts'
-                ) AND NOT EXISTS (
-                    SELECT 1 FROM information_schema.columns
-                    WHERE table_schema = 'public' AND table_name = 'pass_checkouts' AND column_name = 'attempt_id'
-                ) THEN
-                    DROP TABLE pass_checkouts;
-                END IF;
-            END $$;
-
-            CREATE TABLE IF NOT EXISTS pass_checkouts (
-                user_id TEXT PRIMARY KEY,
-                attempt_id TEXT NOT NULL,
-                price_id TEXT NOT NULL,
-                amount_minor BIGINT NOT NULL CHECK (amount_minor > 0),
-                currency TEXT NOT NULL CHECK (currency = 'USD'),
-                analytics_client_id TEXT,
-                analytics_session_id TEXT,
-                app_origin TEXT NOT NULL DEFAULT '',
-                session_id TEXT
-            );
-
-            ALTER TABLE pass_checkouts
-                ADD COLUMN IF NOT EXISTS app_origin TEXT NOT NULL DEFAULT '';
+            DROP TABLE IF EXISTS pass_checkouts;
 
             CREATE TABLE IF NOT EXISTS pass_mismatches (
                 id BIGSERIAL PRIMARY KEY,

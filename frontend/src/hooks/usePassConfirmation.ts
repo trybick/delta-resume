@@ -1,6 +1,11 @@
 import { useEffect, useState } from 'react';
 import { useAuth } from '@clerk/clerk-react';
 import { ApiError, getPassStatus } from '../lib/api';
+import {
+  clearPendingPassReceipt,
+  readPendingPassReceipt,
+  rememberPendingPassReceipt,
+} from '../lib/passPendingReceipt';
 
 const POLL_INTERVAL_MS = 2_000;
 const POLL_WINDOW_MS = 30_000;
@@ -23,11 +28,20 @@ export const usePassConfirmation = (
   authSessionId: string | undefined | null,
   loadCredits: () => Promise<void>,
 ) => {
+  const { userId } = useAuth();
   const [attempt, setAttempt] = useState(0);
   const [result, setResult] = useState<ConfirmationResult | null>(null);
+  const [pendingSessionId, setPendingSessionId] = useState<string | undefined>();
 
   useEffect(() => {
-    if (!checkoutSessionId || !authSessionId) return;
+    if (userId && checkoutSessionId) rememberPendingPassReceipt(userId, checkoutSessionId);
+    setPendingSessionId(readPendingPassReceipt(userId));
+  }, [checkoutSessionId, userId]);
+
+  const sessionToPoll = checkoutSessionId ?? pendingSessionId;
+
+  useEffect(() => {
+    if (!sessionToPoll || !authSessionId || !userId) return;
 
     const controller = new AbortController();
     let timer: number;
@@ -36,7 +50,8 @@ export const usePassConfirmation = (
       window.clearTimeout(deadline);
       window.clearTimeout(timer);
       controller.abort();
-      setResult({ status, authSessionId, checkoutSessionId, attempt });
+      if (status.kind === 'confirmed') clearPendingPassReceipt(userId, sessionToPoll);
+      setResult({ status, authSessionId, checkoutSessionId: sessionToPoll, attempt });
     };
 
     const deadline = window.setTimeout(() => finish({ kind: 'unconfirmed' }), POLL_WINDOW_MS);
@@ -44,7 +59,7 @@ export const usePassConfirmation = (
     const poll = async () => {
       const { signal } = controller;
       try {
-        const status = await getPassStatus(checkoutSessionId, signal);
+        const status = await getPassStatus(sessionToPoll, signal);
         if (signal.aborted) return;
         if (status) {
           if (!Number.isFinite(Date.parse(status.expiresAt))) {
@@ -75,14 +90,16 @@ export const usePassConfirmation = (
       window.clearTimeout(deadline);
       window.clearTimeout(timer);
     };
-  }, [attempt, authSessionId, checkoutSessionId, loadCredits]);
+  }, [attempt, authSessionId, loadCredits, sessionToPoll, userId]);
 
   const status: PassConfirmation =
     result !== null &&
-    result.checkoutSessionId === checkoutSessionId &&
+    result.checkoutSessionId === sessionToPoll &&
     result.authSessionId === authSessionId &&
     result.attempt === attempt
       ? result.status
-      : { kind: 'checking' };
-  return { status, retry: () => setAttempt((current) => current + 1) };
+      : sessionToPoll && authSessionId
+        ? { kind: 'checking' }
+        : { kind: 'unconfirmed' };
+  return { status, sessionId: sessionToPoll, retry: () => setAttempt((current) => current + 1) };
 };

@@ -175,21 +175,19 @@ const buildPassHeaders = async (): Promise<Record<string, string>> => {
 };
 
 export const startPassCheckout = async (
-  body: { clientId?: string; sessionId?: string; value: number; currency: string },
   signal: AbortSignal,
-): Promise<{ url: string }> => {
+): Promise<{ url: string; sessionId: string }> => {
   return fetchPassWithTimeout(
     '/api/pass/checkout',
     {
       method: 'POST',
       headers: await buildPassHeaders(),
-      body: JSON.stringify(body),
     },
     signal,
     15_000,
     async (response) => {
       if (!response.ok) return throwApiError(response);
-      return (await response.json()) as { url: string };
+      return (await response.json()) as { url: string; sessionId: string };
     },
   );
 };

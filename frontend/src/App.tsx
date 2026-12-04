@@ -613,15 +613,10 @@ const App = () => {
     isGuest && status === 'done' && runCount === 1 && !signupBannerDismissed && !showingExample;
 
   const passCheckoutSessionId =
-    view === 'tool' && passReturn && 'sessionId' in passReturn ? passReturn.sessionId : undefined;
-  const { status: passStatus, retry: retryPassStatus } = usePassConfirmation(
-    passCheckoutSessionId,
-    isSignedIn === true ? sessionId : null,
-    loadCredits,
-  );
-  const passReturnInProgress =
-    passCheckoutSessionId !== undefined &&
-    (passStatus.kind !== 'confirmed' || Date.parse(passStatus.expiresAt) > Date.now());
+    passReturn && 'sessionId' in passReturn ? passReturn.sessionId : undefined;
+  const { status: passStatus, sessionId: pollingPassSessionId, retry: retryPassStatus } =
+    usePassConfirmation(passCheckoutSessionId, isSignedIn === true ? sessionId : null, loadCredits);
+  const isCheckingPass = Boolean(pollingPassSessionId) && passStatus.kind === 'checking';
   const dismissPassReturn = () => {
     clearPassReturn();
     setPassReturn(null);
@@ -782,9 +777,9 @@ const App = () => {
         opened={paywallReason !== null}
         reason={paywallReason ?? 'credits'}
         freeCreditTotal={freeCreditTotal}
-        allowPass={planLoaded && !isPassPlan && !isProPlan && !passReturnInProgress}
+        allowPass={planLoaded && !isPassPlan && !isProPlan && !isCheckingPass}
         isPassPlan={isPassPlan}
-        isCheckingPass={passReturnInProgress && passStatus.kind !== 'confirmed'}
+        isCheckingPass={isCheckingPass}
         onClose={closePaywall}
         onSubscriptionChange={loadCredits}
       />
