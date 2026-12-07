@@ -3,7 +3,6 @@ const PACK_CHECKOUT_KEY = 'deltaResume.packCheckout';
 export type PackCheckoutStash = {
   resumeText: string;
   jobDescription: string;
-  resumeName: string;
 };
 
 export const writePackCheckoutStash = (stash: PackCheckoutStash): void => {
@@ -23,7 +22,6 @@ export const readPackCheckoutStash = (): PackCheckoutStash | null => {
     return {
       resumeText: typeof parsed.resumeText === 'string' ? parsed.resumeText : '',
       jobDescription: typeof parsed.jobDescription === 'string' ? parsed.jobDescription : '',
-      resumeName: typeof parsed.resumeName === 'string' ? parsed.resumeName : '',
     };
   } catch {
     return null;

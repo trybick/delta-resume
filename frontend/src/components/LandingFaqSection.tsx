@@ -1,6 +1,7 @@
 import { Accordion, Anchor, Stack, Text, Title } from '@mantine/core';
 import type { ReactNode } from 'react';
 import { AnalyticsEvents, trackEvent } from '../lib/analytics';
+import { PACK_PRICE_LABEL, PACK_RUNS } from '../lib/constants';
 
 type FaqItem = {
   question: string;
@@ -46,7 +47,7 @@ const FAQ_ITEMS: FaqItem[] = [
   {
     question: 'Can I buy more runs without a subscription?',
     answer:
-      'Yes. When your free runs are gone, the app offers 10 more runs for $9 once. Pack runs never expire and keep the same features as a free account, including your last three applications. Pro is $19/month for 100 runs, the full requirements list, draft bullets, cover letter controls, and full history.',
+      `Yes. When your free runs are gone, the app offers ${PACK_RUNS} more runs for ${PACK_PRICE_LABEL} once. Pack runs never expire and keep the same features as a free account, including your last three applications. Pro is $19/month for 100 runs, the full requirements list, draft bullets, cover letter controls, and full history.`,
   },
 ];
 

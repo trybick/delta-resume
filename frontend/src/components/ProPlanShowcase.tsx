@@ -128,7 +128,7 @@ const ProPlanShowcase = ({
 
         <Stack gap="sm">
           {PRO_FEATURES.map((feature) => (
-            <FeatureRow key={feature.title} feature={feature} compact={size !== 'lg'} />
+            <FeatureRow key={feature.title} feature={feature} compact={size === 'lg'} />
           ))}
         </Stack>
 

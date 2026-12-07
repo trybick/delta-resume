@@ -760,7 +760,7 @@ module Handlers =
             "Pack checkout is not available."
 
     let packCheckout: HttpHandler =
-        requireSignedInWithMessage "Sign in to buy a pack." (fun next ctx ->
+        fun next ctx ->
             task {
                 match ctx.GetService<StripePackOptions>().Settings with
                 | None -> return! packUnavailable next ctx
@@ -788,7 +788,7 @@ module Handlers =
                         | ex ->
                             SentrySdk.CaptureException(ex) |> ignore
                             return! packUnavailable next ctx
-            })
+            }
 
     let packWebhook: HttpHandler =
         fun next ctx ->
@@ -816,7 +816,6 @@ module Handlers =
                             | Some sessionId ->
                                 try
                                     match! StripePack.loadPaidPurchase settings sessionId ctx.RequestAborted with
-                                    | Error "unpaid" -> return! setStatusCode StatusCodes.Status200OK next ctx
                                     | Error reason ->
                                         SentrySdk.CaptureMessage($"Pack webhook paid session skipped: {reason}")
                                         |> ignore
@@ -825,15 +824,7 @@ module Handlers =
                                     | Ok purchase ->
                                         let store = ctx.GetService<CreditStore>()
 
-                                        do!
-                                            store.RecordPackPurchase(
-                                                purchase.SessionId,
-                                                purchase.UserId,
-                                                purchase.Runs,
-                                                purchase.AmountCents,
-                                                purchase.PriceId,
-                                                ctx.RequestAborted
-                                            )
+                                        do! store.RecordPackPurchase(purchase, ctx.RequestAborted)
 
                                         return! setStatusCode StatusCodes.Status200OK next ctx
                                 with

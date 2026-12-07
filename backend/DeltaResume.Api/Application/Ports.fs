@@ -229,6 +229,13 @@ type CreditCharge =
       UserAgent: string option
       RunId: Guid option }
 
+type PackPurchase =
+    { SessionId: string
+      UserId: string
+      Runs: int
+      AmountCents: int
+      PriceId: string }
+
 type CreditSpendResult =
     | SpendRecorded of OperationId
     | SpendExhausted
@@ -250,13 +257,7 @@ type CreditStore =
         userId: string * cancellationToken: CancellationToken -> Task<int>
 
     abstract member RecordPackPurchase:
-        sessionId: string *
-        userId: string *
-        runs: int *
-        amountCents: int *
-        priceId: string *
-        cancellationToken: CancellationToken ->
-            Task<unit>
+        purchase: PackPurchase * cancellationToken: CancellationToken -> Task<unit>
 
     abstract member MarkRefunded:
         operationId: OperationId * cancellationToken: CancellationToken -> Task<unit>

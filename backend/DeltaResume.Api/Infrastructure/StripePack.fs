@@ -5,6 +5,7 @@ open System.Threading
 open System.Threading.Tasks
 open Stripe
 open Stripe.Checkout
+open DeltaResume.Application
 
 type StripePackSettings =
     { SecretKey: string
@@ -18,9 +19,9 @@ module StripePackSettings =
         |> Option.ofObj
         |> Option.filter (String.IsNullOrWhiteSpace >> not)
 
-    let names = [ "STRIPE_SECRET_KEY"; "STRIPE_PACK_PRICE_ID"; "STRIPE_WEBHOOK_SECRET"; "APP_ORIGIN" ]
+    let private names = [ "STRIPE_SECRET_KEY"; "STRIPE_PACK_PRICE_ID"; "STRIPE_WEBHOOK_SECRET"; "APP_ORIGIN" ]
 
-    let missing () =
+    let private missing () =
         names |> List.filter (fun name -> read name |> Option.isNone)
 
     let tryLoad () : StripePackSettings option =
@@ -44,13 +45,6 @@ module StripePackSettings =
 
 type StripePackOptions(settings: StripePackSettings option) =
     member _.Settings = settings
-
-type PackPurchase =
-    { SessionId: string
-      UserId: string
-      Runs: int
-      AmountCents: int
-      PriceId: string }
 
 module StripePack =
     let private requestOptions (settings: StripePackSettings) =
@@ -111,36 +105,31 @@ module StripePack =
             let request = requestOptions settings
             let! session = sessionService.GetAsync(sessionId, null, request, ct)
 
-            if session.PaymentStatus <> "paid" then
-                return Error "unpaid"
-            else
-                let lineItemOptions = SessionLineItemListOptions()
-                lineItemOptions.AddExpand("data.price")
-                let lineItemService = SessionLineItemService()
-                let! lineItems = lineItemService.ListAsync(sessionId, lineItemOptions, request, ct)
+            let lineItemOptions = SessionLineItemListOptions()
+            lineItemOptions.AddExpand("data.price")
+            let lineItemService = SessionLineItemService()
+            let! lineItems = lineItemService.ListAsync(sessionId, lineItemOptions, request, ct)
 
-                let item =
-                    if isNull lineItems || isNull lineItems.Data then
-                        None
-                    else
-                        lineItems.Data |> Seq.tryHead
+            let item =
+                if isNull lineItems || isNull lineItems.Data then
+                    None
+                else
+                    lineItems.Data |> Seq.tryHead
 
-                match item with
-                | None -> return Error "no_line_item"
-                | Some line ->
-                    let price = line.Price
-                    let userId = session.ClientReferenceId
-                    let runs = parseRuns price
+            match item with
+            | None -> return Error "no_line_item"
+            | Some line ->
+                let price = line.Price
+                let userId = session.ClientReferenceId
 
-                    match
-                        String.IsNullOrWhiteSpace userId,
-                        runs,
-                        isNull price || String.IsNullOrWhiteSpace price.Id
-                    with
-                    | true, _, _ -> return Error "missing_user"
-                    | _, None, _ -> return Error "missing_runs"
-                    | _, _, true -> return Error "missing_price"
-                    | _, Some runCount, _ ->
+                if String.IsNullOrWhiteSpace userId then
+                    return Error "missing_user"
+                elif isNull price || String.IsNullOrWhiteSpace price.Id then
+                    return Error "missing_price"
+                else
+                    match parseRuns price with
+                    | None -> return Error "missing_runs"
+                    | Some runCount ->
                         let amount =
                             if session.AmountTotal.HasValue then
                                 int session.AmountTotal.Value

@@ -347,6 +347,7 @@ const App = () => {
   };
 
   useEffect(() => {
+    if (!isLoaded) return;
     const params = new URLSearchParams(window.location.search);
     const pack = params.get('pack');
     if (pack !== 'success' && pack !== 'cancelled') return;
@@ -368,6 +369,7 @@ const App = () => {
     setView('tool');
 
     if (pack !== 'success') return;
+    if (!isSignedIn) return;
 
     setPackNotice('confirming');
     void (async () => {
@@ -382,7 +384,7 @@ const App = () => {
       }
       setPackNotice('timeout');
     })();
-  }, [hydrateFromRun, loadCredits]);
+  }, [hydrateFromRun, isLoaded, isSignedIn, loadCredits]);
 
   const handleReviewStateChange = useCallback(
     (nextDecisions: Record<string, ChangeDecision>, nextAddedBullets: AddedBullet[]) => {
@@ -812,7 +814,6 @@ const App = () => {
         freeCreditTotal={freeCreditTotal}
         resumeText={resumeText}
         jobDescription={jobDescription}
-        resumeName={attachedFile?.name ?? ''}
         creditsResetsAt={proCreditsResetsAt}
         onClose={closePaywall}
         onSubscriptionChange={loadCredits}

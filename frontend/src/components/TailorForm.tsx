@@ -135,7 +135,7 @@ const TailorForm = ({
                 ? 'Get more runs'
                 : isProPlan &&
                     credits !== null &&
-                    credits.remaining === (credits.packRemaining ?? 0) &&
+                    credits.remaining === credits.packRemaining &&
                     credits.remaining > 0
                   ? 'Use a pack run'
                   : 'Tailor Resume'}

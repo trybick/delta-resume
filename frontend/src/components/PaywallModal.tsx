@@ -65,7 +65,6 @@ type PaywallModalProps = {
   freeCreditTotal: number | null;
   resumeText: string;
   jobDescription: string;
-  resumeName: string;
   creditsResetsAt: string | null;
   onClose: () => void;
   onSubscriptionChange: () => void;
@@ -85,7 +84,6 @@ const PaywallModal = ({
   freeCreditTotal,
   resumeText,
   jobDescription,
-  resumeName,
   creditsResetsAt,
   onClose,
   onSubscriptionChange,
@@ -216,7 +214,7 @@ const PaywallModal = ({
   const handleGetPack = async () => {
     setPackCheckoutError(null);
     setIsBuyingPack(true);
-    writePackCheckoutStash({ resumeText, jobDescription, resumeName });
+    writePackCheckoutStash({ resumeText, jobDescription });
     try {
       const { url } = await createPackCheckout();
       window.location.assign(url);
@@ -253,6 +251,7 @@ const PaywallModal = ({
               <SimpleGrid cols={{ base: 1, sm: hasProPlan ? 1 : 2 }} spacing="md">
                 <PackOfferCard
                   variant="paywall"
+                  isPro={hasProPlan}
                   isBuying={isBuyingPack}
                   onBuy={() => void handleGetPack()}
                 />

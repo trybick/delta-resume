@@ -4,11 +4,12 @@ import { PACK_PRICE_LABEL, PACK_RUNS } from '../lib/constants';
 
 type PackOfferCardProps = {
   variant: 'paywall' | 'landing';
+  isPro?: boolean;
   onBuy?: () => void;
   isBuying?: boolean;
 };
 
-const PackOfferCard = ({ variant, onBuy, isBuying = false }: PackOfferCardProps) => {
+const PackOfferCard = ({ variant, isPro, onBuy, isBuying = false }: PackOfferCardProps) => {
   const sameFeatures =
     variant === 'paywall' ? 'Same features as your free account' : 'Same features as the free account';
 
@@ -51,7 +52,7 @@ const PackOfferCard = ({ variant, onBuy, isBuying = false }: PackOfferCardProps)
             {PACK_RUNS} tailored resumes, each with a cover letter
           </List.Item>
           <List.Item>Runs never expire</List.Item>
-          <List.Item>{sameFeatures}</List.Item>
+          {!isPro && <List.Item>{sameFeatures}</List.Item>}
         </List>
         {variant === 'paywall' ? (
           <Button size="md" fullWidth mt="auto" className="tailor-button" loading={isBuying} onClick={onBuy}>

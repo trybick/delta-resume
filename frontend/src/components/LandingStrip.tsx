@@ -36,6 +36,7 @@ import ProFeatureList from './ProFeatureList';
 import { AnalyticsEvents, trackEvent } from '../lib/analytics';
 import { PRIVACY_POLICY } from '../lib/legalContent';
 import type { LegalDocument } from '../lib/legalContent';
+import { PACK_RUNS } from '../lib/constants';
 import { proAccent } from '../lib/proAccent';
 import { useProPlan } from '../hooks/useProPlan';
 
@@ -262,7 +263,7 @@ const LandingStrip = ({
                   Simple pricing
                 </Title>
                 <Text size="sm" c="dimmed" ta="center" maw={520}>
-                  Try it free, no account needed. Need more? Buy 10 runs once, or go Pro for the
+                  Try it free, no account needed. Need more? Buy {PACK_RUNS} runs once, or go Pro for the
                   full requirements list, draft bullets, and full history.
                 </Text>
               </Stack>

@@ -144,6 +144,16 @@ type PostgresCreditStore(connectionString: string) =
                         do! transaction.RollbackAsync(cancellationToken)
                         return SpendExhausted
                     | Some userId ->
+                        let! _ =
+                            connection.ExecuteAsync(
+                                CommandDefinition(
+                                    "SELECT pg_advisory_xact_lock(hashtextextended(@LockKey, 0))",
+                                    {| LockKey = sprintf "pack:%s" userId |},
+                                    transaction,
+                                    cancellationToken = cancellationToken
+                                )
+                            )
+
                         let! packLeft =
                             connection.ExecuteScalarAsync<int>(
                                 packRemainingCommand userId transaction cancellationToken
@@ -166,16 +176,7 @@ type PostgresCreditStore(connectionString: string) =
                 return! connection.ExecuteScalarAsync<int>(packRemainingCommand userId null cancellationToken)
             }
 
-        member _.RecordPackPurchase
-            (
-                sessionId: string,
-                userId: string,
-                runs: int,
-                amountCents: int,
-                priceId: string,
-                cancellationToken: CancellationToken
-            )
-            : Task<unit> =
+        member _.RecordPackPurchase(purchase: PackPurchase, cancellationToken: CancellationToken) : Task<unit> =
             task {
                 use connection = new NpgsqlConnection(connectionString)
                 do! connection.OpenAsync(cancellationToken)
@@ -190,11 +191,11 @@ type PostgresCreditStore(connectionString: string) =
                                 (@SessionId, @UserId, @Runs, @AmountCents, @PriceId, @CreatedAt)
                             ON CONFLICT (session_id) DO NOTHING
                             """,
-                            {| SessionId = sessionId
-                               UserId = userId
-                               Runs = runs
-                               AmountCents = amountCents
-                               PriceId = priceId
+                            {| SessionId = purchase.SessionId
+                               UserId = purchase.UserId
+                               Runs = purchase.Runs
+                               AmountCents = purchase.AmountCents
+                               PriceId = purchase.PriceId
                                CreatedAt = DateTimeOffset.UtcNow |},
                             cancellationToken = cancellationToken
                         )
