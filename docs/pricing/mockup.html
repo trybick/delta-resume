@@ -1,0 +1,391 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Delta Resume pricing mockup</title>
+<style>
+  :root { color-scheme: dark; }
+  body { display: grid; gap: 24px; max-width: 960px; margin: 0 auto; padding: 24px 16px; background: #141414; color: #ededed; font-family: Manrope, ui-sans-serif, system-ui, sans-serif; }
+  h3 { margin: 0; font-size: 14px; font-weight: 600; }
+  .vis-sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+</style>
+</head>
+<body>
+<div id="dr-pricing-mock">
+  <style>
+    #dr-pricing-mock {
+      --dr-app: light-dark(#f1f3f5, #1f1f1f);
+      --dr-bg: light-dark(#ffffff, #242424);
+      --dr-card: light-dark(#ffffff, #2a2a2a);
+      --dr-border: light-dark(#ced4da, #424242);
+      --dr-text: light-dark(#212529, #ededed);
+      --dr-dim: light-dark(#565d64, #a8a8a8);
+      --dr-cyan-text: light-dark(#0b7285, #3bc9db);
+      --dr-cyan-fill: #0b7285;
+      --dr-pro-border: light-dark(#1098ad, #0b7285);
+      --dr-pro-tint: light-dark(#e9f9fb, #233236);
+      --dr-pro-from: light-dark(#a85600, #f59f00);
+      --dr-pro-to: light-dark(#c2410c, #f76707);
+      --dr-check: light-dark(#087f5b, #38d9a9);
+      --dr-check-bg: light-dark(#d8f5ea, #1f3a33);
+      --dr-warn-text: light-dark(#c92a2a, #ffa8a8);
+      --dr-warn-bg: light-dark(#ffe3e3, #472a2a);
+      display: grid;
+      gap: 24px;
+      font-family: Manrope, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+    }
+    #dr-pricing-mock .dr-region { display: grid; gap: 12px; }
+    #dr-pricing-mock .dr-frame {
+      display: grid;
+      border: 1px solid var(--dr-border);
+      border-radius: 12px;
+      overflow: hidden;
+      background: var(--dr-app);
+      color: var(--dr-text);
+      font-size: 14px;
+      line-height: 1.45;
+    }
+    #dr-pricing-mock .dr-frame > * { grid-area: 1 / 1; min-width: 0; }
+    #dr-pricing-mock .dr-app { display: grid; align-content: start; gap: 16px; }
+    #dr-pricing-mock .dr-header {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;
+      padding: 10px 16px;
+      background: var(--dr-bg);
+      border-bottom: 1px solid var(--dr-border);
+    }
+    #dr-pricing-mock .dr-logo { font-weight: 700; font-size: 15px; }
+    #dr-pricing-mock .dr-header-right { display: flex; align-items: center; gap: 8px; }
+    #dr-pricing-mock .dr-badge {
+      padding: 3px 10px; border-radius: 999px;
+      font-size: 12px; font-weight: 600;
+      color: var(--dr-warn-text); background: var(--dr-warn-bg);
+    }
+    #dr-pricing-mock .dr-form { display: grid; gap: 12px; padding: 0 16px 16px; }
+    #dr-pricing-mock .dr-field {
+      display: grid; gap: 4px;
+      padding: 12px; border-radius: 8px;
+      background: var(--dr-bg); border: 1px solid var(--dr-border);
+    }
+    #dr-pricing-mock .dr-field-label { font-size: 12px; font-weight: 600; }
+    #dr-pricing-mock .dr-field-text { font-size: 13px; color: var(--dr-dim); }
+    #dr-pricing-mock .dr-overlay {
+      display: grid; place-items: center;
+      padding: 28px 12px;
+      background: rgba(0, 0, 0, 0.6);
+    }
+    #dr-pricing-mock .dr-modal {
+      display: grid; gap: 16px;
+      width: 100%; max-width: 640px; box-sizing: border-box;
+      padding: 16px 20px 20px;
+      border-radius: 14px;
+      background: var(--dr-bg);
+      border: 1px solid var(--dr-border);
+      box-shadow: 0 16px 40px rgba(0, 0, 0, 0.35);
+    }
+    #dr-pricing-mock .dr-modal-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    #dr-pricing-mock .dr-modal-title { font-weight: 600; }
+    #dr-pricing-mock .dr-close {
+      display: grid; place-items: center;
+      width: 28px; height: 28px; padding: 0;
+      border: 0; border-radius: 6px; background: transparent; color: var(--dr-dim); cursor: pointer;
+    }
+    #dr-pricing-mock .dr-lead { display: grid; gap: 2px; }
+    #dr-pricing-mock .dr-lead-title { font-size: 18px; font-weight: 700; }
+    #dr-pricing-mock .dr-dim { color: var(--dr-dim); font-size: 13px; }
+    #dr-pricing-mock .dr-cards {
+      display: grid; gap: 12px;
+      grid-template-columns: repeat(auto-fit, minmax(min(230px, 100%), 1fr));
+    }
+    #dr-pricing-mock .dr-card {
+      display: flex; flex-direction: column; gap: 12px;
+      padding: 16px; border-radius: 12px;
+      background: var(--dr-card);
+      border: 1px solid var(--dr-border);
+    }
+    #dr-pricing-mock .dr-card-pro { background: var(--dr-pro-tint); border-color: var(--dr-pro-border); }
+    #dr-pricing-mock .dr-card-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 28px; }
+    #dr-pricing-mock .dr-name { font-size: 20px; font-weight: 700; }
+    #dr-pricing-mock .dr-name-pro {
+      background: linear-gradient(45deg, var(--dr-pro-from), var(--dr-pro-to));
+      -webkit-background-clip: text; background-clip: text; color: transparent;
+    }
+    #dr-pricing-mock .dr-price-block { display: grid; gap: 2px; }
+    #dr-pricing-mock .dr-price-row { display: flex; align-items: baseline; gap: 6px; }
+    #dr-pricing-mock .dr-price { font-size: 28px; font-weight: 700; line-height: 1; }
+    #dr-pricing-mock .dr-note { font-size: 12px; color: var(--dr-cyan-text); }
+    #dr-pricing-mock .dr-list { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; font-size: 13px; }
+    #dr-pricing-mock .dr-list li { display: grid; grid-template-columns: 18px minmax(0, 1fr); gap: 8px; align-items: start; }
+    #dr-pricing-mock .dr-tick {
+      display: grid; place-items: center;
+      width: 18px; height: 18px; border-radius: 50%;
+      color: var(--dr-check); background: var(--dr-check-bg);
+    }
+    #dr-pricing-mock .dr-btn {
+      margin-top: auto;
+      min-height: 40px; padding: 0 16px;
+      border: 1px solid transparent; border-radius: 8px;
+      font: inherit; font-weight: 600; cursor: pointer;
+    }
+    #dr-pricing-mock .dr-btn-cyan { background: var(--dr-cyan-fill); color: #ffffff; }
+    #dr-pricing-mock .dr-btn-pro { background: linear-gradient(45deg, #f59f00, #e8590c); color: #1a0f00; }
+    #dr-pricing-mock .dr-btn-soft { background: var(--dr-check-bg); color: var(--dr-check); }
+    #dr-pricing-mock .dr-btn-small { min-height: 28px; padding: 0 12px; font-size: 12px; margin-top: 0; }
+    #dr-pricing-mock .dr-seg {
+      display: flex; margin: 0; padding: 2px; border: 1px solid var(--dr-border); border-radius: 8px;
+      background: var(--dr-bg);
+    }
+    #dr-pricing-mock .dr-seg label { position: relative; display: block; }
+    #dr-pricing-mock .dr-seg input { position: absolute; inset: 0; margin: 0; opacity: 0; cursor: pointer; }
+    #dr-pricing-mock .dr-seg span { display: block; padding: 3px 10px; border-radius: 6px; font-size: 12px; font-weight: 600; color: var(--dr-dim); }
+    #dr-pricing-mock .dr-seg input:checked + span { background: var(--dr-cyan-fill); color: #ffffff; }
+    #dr-pricing-mock .dr-seg input:focus-visible + span { outline: 2px solid var(--dr-cyan-text); outline-offset: 1px; }
+    #dr-pricing-mock .dr-foot { text-align: center; font-size: 12px; color: var(--dr-dim); }
+  </style>
+
+  <p class="vis-sr-only">The out-of-runs dialog with a 10-run pack beside Pro.</p>
+
+  <section class="dr-region" aria-labelledby="dr-h-paywall">
+    <h3 id="dr-h-paywall">Out of runs, signed in</h3>
+    <div class="dr-frame">
+      <div class="dr-app" aria-hidden="true">
+        <div class="dr-header">
+          <span class="dr-logo">Delta Resume</span>
+          <span class="dr-header-right">
+            <span class="dr-badge">0 runs left</span>
+            <button type="button" class="dr-btn dr-btn-pro dr-btn-small" tabindex="-1">Upgrade</button>
+          </span>
+        </div>
+        <div class="dr-form">
+          <div class="dr-field">
+            <span class="dr-field-label">Your resume</span>
+            <span class="dr-field-text">Maya Okafor · Product designer · 6 years in B2B SaaS</span>
+          </div>
+          <div class="dr-field">
+            <span class="dr-field-label">Job description</span>
+            <span class="dr-field-text">Senior Product Designer, Billing Platform. You will own the checkout and invoicing experience across web and mobile.</span>
+          </div>
+          <button type="button" class="dr-btn dr-btn-cyan" tabindex="-1">Get more runs</button>
+        </div>
+      </div>
+
+      <div class="dr-overlay">
+        <div class="dr-modal" role="dialog" aria-labelledby="dr-modal-title">
+          <div class="dr-modal-bar">
+            <span class="dr-modal-title" id="dr-modal-title">Keep tailoring</span>
+            <button type="button" class="dr-close" aria-label="Close">
+              <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><path d="M2 2l10 10M12 2L2 12" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" fill="none"/></svg>
+            </button>
+          </div>
+
+          <div class="dr-lead">
+            <span class="dr-lead-title">You've used your 2 free runs</span>
+            <span class="dr-dim">Your resume and job post are kept while you check out.</span>
+          </div>
+
+          <div class="dr-cards">
+            <div class="dr-card">
+              <div class="dr-card-top"><span class="dr-name">10 runs</span></div>
+              <div class="dr-price-block">
+                <div class="dr-price-row"><span class="dr-price">$9</span><span class="dr-dim">one-time</span></div>
+                <span class="dr-note">Pay once, no subscription</span>
+              </div>
+              <ul class="dr-list">
+                <li><span class="dr-tick"><svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M2 5.2l2 2 4-4.4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg></span><span>10 tailored resumes, each with a cover letter</span></li>
+                <li><span class="dr-tick"><svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M2 5.2l2 2 4-4.4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg></span><span>Runs never expire</span></li>
+                <li><span class="dr-tick"><svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M2 5.2l2 2 4-4.4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg></span><span>Same features as your free account</span></li>
+              </ul>
+              <button type="button" class="dr-btn dr-btn-cyan">Get 10 runs</button>
+            </div>
+
+            <div class="dr-card dr-card-pro">
+              <div class="dr-card-top">
+                <span class="dr-name dr-name-pro">Pro</span>
+                <fieldset class="dr-seg">
+                  <legend class="vis-sr-only">Pro billing period</legend>
+                  <label><input type="radio" name="dr-period" value="month" checked><span>Monthly</span></label>
+                  <label><input type="radio" name="dr-period" value="annual"><span>Annual</span></label>
+                </fieldset>
+              </div>
+              <div class="dr-price-block">
+                <div class="dr-price-row"><span class="dr-price" id="dr-pro-price">$19</span><span class="dr-dim">/ month</span></div>
+                <span class="dr-note" id="dr-pro-note" aria-live="polite">Billed monthly, cancel anytime</span>
+              </div>
+              <ul class="dr-list">
+                <li><span class="dr-tick"><svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M2 5.2l2 2 4-4.4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg></span><span>100 runs every month</span></li>
+                <li><span class="dr-tick"><svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M2 5.2l2 2 4-4.4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg></span><span>Every requirement your resume is missing</span></li>
+                <li><span class="dr-tick"><svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M2 5.2l2 2 4-4.4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg></span><span>A draft bullet for each gap</span></li>
+                <li><span class="dr-tick"><svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M2 5.2l2 2 4-4.4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg></span><span>Cover letter length and tone</span></li>
+                <li><span class="dr-tick"><svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M2 5.2l2 2 4-4.4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg></span><span>Full application history</span></li>
+              </ul>
+              <button type="button" class="dr-btn dr-btn-pro">Subscribe to Pro</button>
+            </div>
+          </div>
+
+          <span class="dr-foot">Unused pack runs stay on your account if you go Pro later.</span>
+        </div>
+      </div>
+    </div>
+  </section>
+
+
+  <script>
+    (function () {
+      var root = document.getElementById('dr-pricing-mock');
+      if (!root) return;
+      var price = root.querySelector('#dr-pro-price');
+      var note = root.querySelector('#dr-pro-note');
+      var copy = {
+        month: { price: '$19', note: 'Billed monthly, cancel anytime' },
+        annual: { price: '$14', note: 'Billed annually, save ' + Math.round(((19 - 14) / 19) * 100) + '%' }
+      };
+      root.querySelectorAll('input[name="dr-period"]').forEach(function (input) {
+        input.addEventListener('change', function () {
+          var next = copy[input.value];
+          if (!input.checked || !next) return;
+          price.textContent = next.price;
+          note.textContent = next.note;
+        });
+      });
+    })();
+  </script>
+</div>
+<h3>Landing pricing</h3>
+<div id="dr-landing-mock">
+  <style>
+    #dr-landing-mock {
+      --dr-bg: light-dark(#ffffff, #242424);
+      --dr-card: light-dark(#ffffff, #2a2a2a);
+      --dr-border: light-dark(#ced4da, #424242);
+      --dr-text: light-dark(#212529, #ededed);
+      --dr-dim: light-dark(#565d64, #a8a8a8);
+      --dr-cyan-text: light-dark(#0b7285, #3bc9db);
+      --dr-cyan-soft: light-dark(#d8f3f7, #1d3a40);
+      --dr-pro-border: light-dark(#1098ad, #0b7285);
+      --dr-pro-tint: light-dark(#e9f9fb, #233236);
+      --dr-pro-from: light-dark(#a85600, #f59f00);
+      --dr-pro-to: light-dark(#c2410c, #f76707);
+      --dr-check: light-dark(#087f5b, #38d9a9);
+      --dr-check-bg: light-dark(#d8f5ea, #1f3a33);
+      font-family: Manrope, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+    }
+    #dr-landing-mock .dr-frame {
+      display: grid; gap: 16px; justify-items: center;
+      padding: 24px 16px;
+      border: 1px solid var(--dr-border); border-radius: 12px;
+      background: var(--dr-bg); color: var(--dr-text);
+      font-size: 14px; line-height: 1.45;
+    }
+    #dr-landing-mock .dr-head { display: grid; gap: 4px; text-align: center; max-width: 540px; }
+    #dr-landing-mock .dr-title { font-size: 22px; font-weight: 700; }
+    #dr-landing-mock .dr-dim { color: var(--dr-dim); font-size: 13px; }
+    #dr-landing-mock .dr-cards {
+      display: grid; gap: 12px;
+      width: 100%; max-width: 900px;
+      grid-template-columns: repeat(auto-fit, minmax(min(200px, 100%), 1fr));
+    }
+    #dr-landing-mock .dr-card {
+      display: flex; flex-direction: column; gap: 12px;
+      min-width: 0;
+      padding: 16px; border-radius: 12px;
+      background: var(--dr-card); border: 1px solid var(--dr-border);
+    }
+    #dr-landing-mock .dr-card-pack { border-color: var(--dr-cyan-text); }
+    #dr-landing-mock .dr-card-pro { background: var(--dr-pro-tint); border-color: var(--dr-pro-border); }
+    #dr-landing-mock .dr-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 8px; min-height: 28px; }
+    #dr-landing-mock .dr-name { font-size: 20px; font-weight: 700; }
+    #dr-landing-mock .dr-name-pro {
+      background: linear-gradient(45deg, var(--dr-pro-from), var(--dr-pro-to));
+      -webkit-background-clip: text; background-clip: text; color: transparent;
+    }
+    #dr-landing-mock .dr-pill {
+      padding: 2px 10px; border-radius: 999px;
+      font-size: 12px; font-weight: 600;
+      color: var(--dr-cyan-text); background: var(--dr-cyan-soft);
+    }
+    #dr-landing-mock .dr-price-block { display: grid; gap: 2px; }
+    #dr-landing-mock .dr-price-row { display: flex; align-items: baseline; gap: 6px; }
+    #dr-landing-mock .dr-price { font-size: 28px; font-weight: 700; line-height: 1; }
+    #dr-landing-mock .dr-note { font-size: 12px; color: var(--dr-cyan-text); }
+    #dr-landing-mock .dr-list { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; font-size: 13px; }
+    #dr-landing-mock .dr-list li { display: grid; grid-template-columns: 18px minmax(0, 1fr); gap: 8px; align-items: start; }
+    #dr-landing-mock .dr-tick {
+      display: grid; place-items: center;
+      width: 18px; height: 18px; border-radius: 50%;
+      color: var(--dr-check); background: var(--dr-check-bg);
+    }
+    #dr-landing-mock .dr-btn {
+      margin-top: auto;
+      min-height: 40px; padding: 0 16px;
+      border: 1px solid transparent; border-radius: 8px;
+      font: inherit; font-weight: 600; cursor: pointer;
+    }
+    #dr-landing-mock .dr-btn-soft { background: var(--dr-check-bg); color: var(--dr-check); }
+    #dr-landing-mock .dr-btn-pro { background: linear-gradient(45deg, #f59f00, #e8590c); color: #1a0f00; }
+    #dr-landing-mock .dr-when {
+      display: grid; place-items: center;
+      margin-top: auto; min-height: 40px;
+      text-align: center; font-size: 12px; color: var(--dr-dim);
+    }
+    #dr-landing-mock .dr-foot { text-align: center; font-size: 12px; color: var(--dr-dim); }
+  </style>
+
+  <div class="dr-frame">
+    <div class="dr-head">
+      <span class="dr-title">Simple pricing</span>
+      <span class="dr-dim">Try it free, no account needed. Need more? Buy 10 runs once, or go Pro for the full requirements list, draft bullets, and full history.</span>
+    </div>
+
+    <div class="dr-cards">
+      <div class="dr-card">
+        <div class="dr-top"><span class="dr-name">Free</span></div>
+        <div class="dr-price-block">
+          <div class="dr-price-row"><span class="dr-price">$0</span></div>
+          <span class="dr-note">No card required</span>
+        </div>
+        <ul class="dr-list">
+          <li><span class="dr-tick"><svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M2 5.2l2 2 4-4.4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg></span><span>1 tailor run as a guest, 2 with a free account</span></li>
+          <li><span class="dr-tick"><svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M2 5.2l2 2 4-4.4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg></span><span>Every change shown as a diff you approve</span></li>
+          <li><span class="dr-tick"><svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M2 5.2l2 2 4-4.4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg></span><span>Matching cover letter on every run</span></li>
+          <li><span class="dr-tick"><svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M2 5.2l2 2 4-4.4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg></span><span>DOCX and PDF export</span></li>
+          <li><span class="dr-tick"><svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M2 5.2l2 2 4-4.4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg></span><span>Your last 3 applications saved</span></li>
+        </ul>
+        <button type="button" class="dr-btn dr-btn-soft">Start for free</button>
+      </div>
+
+      <div class="dr-card dr-card-pack">
+        <div class="dr-top"><span class="dr-name">10 runs</span><span class="dr-pill">No subscription</span></div>
+        <div class="dr-price-block">
+          <div class="dr-price-row"><span class="dr-price">$9</span><span class="dr-dim">one-time</span></div>
+          <span class="dr-note">Pay once, buy again anytime</span>
+        </div>
+        <ul class="dr-list">
+          <li><span class="dr-tick"><svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M2 5.2l2 2 4-4.4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg></span><span>10 tailored resumes, each with a cover letter</span></li>
+          <li><span class="dr-tick"><svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M2 5.2l2 2 4-4.4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg></span><span>Runs never expire</span></li>
+          <li><span class="dr-tick"><svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M2 5.2l2 2 4-4.4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg></span><span>Same features as the free account</span></li>
+        </ul>
+        <span class="dr-when">Offered in the app when your free runs are gone</span>
+      </div>
+
+      <div class="dr-card dr-card-pro">
+        <div class="dr-top"><span class="dr-name dr-name-pro">Pro</span></div>
+        <div class="dr-price-block">
+          <div class="dr-price-row"><span class="dr-price">$19</span><span class="dr-dim">/ month</span></div>
+          <span class="dr-note">or $14 / month, billed annually</span>
+        </div>
+        <ul class="dr-list">
+          <li><span class="dr-tick"><svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M2 5.2l2 2 4-4.4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg></span><span>100 runs every month</span></li>
+          <li><span class="dr-tick"><svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M2 5.2l2 2 4-4.4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg></span><span>Every requirement your resume is missing</span></li>
+          <li><span class="dr-tick"><svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M2 5.2l2 2 4-4.4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg></span><span>A draft bullet for each gap</span></li>
+          <li><span class="dr-tick"><svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M2 5.2l2 2 4-4.4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg></span><span>Cover letter length and tone</span></li>
+          <li><span class="dr-tick"><svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M2 5.2l2 2 4-4.4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg></span><span>Full application history</span></li>
+        </ul>
+        <button type="button" class="dr-btn dr-btn-pro">Upgrade to Pro</button>
+      </div>
+    </div>
+
+    <span class="dr-foot">Cancel Pro anytime. Pro runs renew every month.</span>
+  </div>
+</div>
+</body>
+</html>
