@@ -60,10 +60,7 @@ export type ResumeStandaloneBullet = {
 };
 
 export type ResumeBlock =
-  | ResumeEntry
-  | ResumeParagraphNode
-  | ResumeSkillsGroup
-  | ResumeStandaloneBullet;
+  ResumeEntry | ResumeParagraphNode | ResumeSkillsGroup | ResumeStandaloneBullet;
 
 export type ResumeSection = {
   id: string;
@@ -216,10 +213,4 @@ export type OriginalDocx = {
 };
 
 export type PaywallReason =
-  | 'credits'
-  | 'savedLimit'
-  | 'upgrade'
-  | 'coverLetter'
-  | 'gaps'
-  | 'signUp'
-  | 'export';
+  'credits' | 'savedLimit' | 'upgrade' | 'coverLetter' | 'gaps' | 'signUp' | 'export';

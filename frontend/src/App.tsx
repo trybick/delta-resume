@@ -31,10 +31,7 @@ import {
   readPendingRunForThisLoad,
   writePendingRun,
 } from './lib/pendingRunStash';
-import {
-  clearPackCheckoutStash,
-  readPackCheckoutStash,
-} from './lib/packCheckoutStash';
+import { clearPackCheckoutStash, readPackCheckoutStash } from './lib/packCheckoutStash';
 import { subscribeToRateLimit } from './lib/rateLimitNotice';
 import { buildDecisionMap } from './lib/runDecisions';
 import { formatDefaultResumeName } from './lib/formatDefaultResumeName';
@@ -243,7 +240,8 @@ const App = () => {
         ? proSubscriptionItem.periodEnd.toISOString()
         : getNextMonthlyResetAt(proSubscriptionItem.periodStart).toISOString();
   const freeAccountTotal = credits?.freeAccountTotal;
-  const freeCreditTotal = credits !== null && credits.plan !== 'pro' ? credits.freeAccountTotal : null;
+  const freeCreditTotal =
+    credits !== null && credits.plan !== 'pro' ? credits.freeAccountTotal : null;
   const freeTrialLabel = !isGuest
     ? null
     : credits === null
@@ -683,7 +681,12 @@ const App = () => {
 
       <Container size="xl" py="xl" w="100%" style={{ flexGrow: 1 }}>
         {packNotice === 'confirming' && (
-          <Alert color="cyan" icon={<IconAlertCircle size={18} />} title="Confirming payment" mb="lg">
+          <Alert
+            color="cyan"
+            icon={<IconAlertCircle size={18} />}
+            title="Confirming payment"
+            mb="lg"
+          >
             Payment received. Checking for your runs…
           </Alert>
         )}

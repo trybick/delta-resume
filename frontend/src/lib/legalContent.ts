@@ -126,7 +126,9 @@ export const PRIVACY_POLICY: LegalDocument = {
     },
     {
       heading: '7. Contact',
-      paragraphs: [`Privacy questions, data deletion, or full account deletion requests can be sent to ${SUPPORT_EMAIL}.`],
+      paragraphs: [
+        `Privacy questions, data deletion, or full account deletion requests can be sent to ${SUPPORT_EMAIL}.`,
+      ],
     },
   ],
 };

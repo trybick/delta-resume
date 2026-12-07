@@ -13,11 +13,7 @@ const SignupBanner = ({ freeAccountTotal, onSignUpClick, onDismiss }: SignupBann
     freeAccountTotal == null
       ? 'more runs'
       : moreFreeRunsPhrase(extraFreeRunsAfterSignup(freeAccountTotal));
-  const perks = [
-    extraRunsPhrase,
-    'This result saved to Your applications',
-    'DOCX and PDF export',
-  ];
+  const perks = [extraRunsPhrase, 'This result saved to Your applications', 'DOCX and PDF export'];
 
   return (
     <Paper

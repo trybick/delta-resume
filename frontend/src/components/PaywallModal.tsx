@@ -122,10 +122,8 @@ const PaywallModal = ({
 
   if (hasProPlan) return null;
 
-  const extraFreeRuns =
-    freeCreditTotal !== null ? extraFreeRunsAfterSignup(freeCreditTotal) : null;
-  const extraRunsPhrase =
-    extraFreeRuns === null ? 'more runs' : moreFreeRunsPhrase(extraFreeRuns);
+  const extraFreeRuns = freeCreditTotal !== null ? extraFreeRunsAfterSignup(freeCreditTotal) : null;
+  const extraRunsPhrase = extraFreeRuns === null ? 'more runs' : moreFreeRunsPhrase(extraFreeRuns);
 
   const signedInTitle =
     reason === 'savedLimit'

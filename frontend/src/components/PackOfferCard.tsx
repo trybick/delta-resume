@@ -11,7 +11,9 @@ type PackOfferCardProps = {
 
 const PackOfferCard = ({ variant, isPro, onBuy, isBuying = false }: PackOfferCardProps) => {
   const sameFeatures =
-    variant === 'paywall' ? 'Same features as your free account' : 'Same features as the free account';
+    variant === 'paywall'
+      ? 'Same features as your free account'
+      : 'Same features as the free account';
 
   return (
     <Paper p="lg" radius="lg" withBorder h="100%">
@@ -48,14 +50,19 @@ const PackOfferCard = ({ variant, isPro, onBuy, isBuying = false }: PackOfferCar
             </ThemeIcon>
           }
         >
-          <List.Item>
-            {PACK_RUNS} tailored resumes, each with a cover letter
-          </List.Item>
+          <List.Item>{PACK_RUNS} tailored resumes, each with a cover letter</List.Item>
           <List.Item>Runs never expire</List.Item>
           {!isPro && <List.Item>{sameFeatures}</List.Item>}
         </List>
         {variant === 'paywall' ? (
-          <Button size="md" fullWidth mt="auto" className="tailor-button" loading={isBuying} onClick={onBuy}>
+          <Button
+            size="md"
+            fullWidth
+            mt="auto"
+            className="tailor-button"
+            loading={isBuying}
+            onClick={onBuy}
+          >
             Get {PACK_RUNS} runs
           </Button>
         ) : (

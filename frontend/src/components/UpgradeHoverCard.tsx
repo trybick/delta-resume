@@ -1,12 +1,4 @@
-import {
-  Button,
-  Divider,
-  Group,
-  HoverCard,
-  Skeleton,
-  Stack,
-  Text,
-} from '@mantine/core';
+import { Button, Divider, Group, HoverCard, Skeleton, Stack, Text } from '@mantine/core';
 import { IconSparkles } from '@tabler/icons-react';
 import ProFeatureList from './ProFeatureList';
 import { AnalyticsEvents, trackEvent } from '../lib/analytics';

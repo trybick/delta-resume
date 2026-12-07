@@ -3,7 +3,11 @@ import { IconSparkles } from '@tabler/icons-react';
 import { AnalyticsEvents, trackEvent } from '../lib/analytics';
 import ResumeInput from './ResumeInput';
 import JobDescriptionInput from './JobDescriptionInput';
-import { extraFreeRunsAfterSignup, getSavedResumeLimit, moreFreeRunsPhrase } from '../lib/constants';
+import {
+  extraFreeRunsAfterSignup,
+  getSavedResumeLimit,
+  moreFreeRunsPhrase,
+} from '../lib/constants';
 import type { AttachedFile, CreditStatus, SavedResume, TailorStatus } from '../lib/types';
 
 type TailorFormProps = {
@@ -102,10 +106,7 @@ const TailorForm = ({
         onDeleteSaved={onDeleteSaved}
         onUpgradeClick={onUpgradeClick}
       />
-      <JobDescriptionInput
-        value={jobDescription}
-        onChange={onJobDescriptionChange}
-      />
+      <JobDescriptionInput value={jobDescription} onChange={onJobDescriptionChange} />
       <Stack gap="xs">
         {freeTrialLabel && !outOfCredits && (
           <Badge size="md" variant="light" color="teal" style={{ alignSelf: 'center' }}>

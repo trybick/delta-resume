@@ -46,8 +46,7 @@ const FAQ_ITEMS: FaqItem[] = [
   },
   {
     question: 'Can I buy more runs without a subscription?',
-    answer:
-      `Yes. When your free runs are gone, the app offers ${PACK_RUNS} more runs for ${PACK_PRICE_LABEL} once. Pack runs never expire and keep the same features as a free account, including your last three applications. Pro is $19/month for 100 runs, the full requirements list, draft bullets, cover letter controls, and full history.`,
+    answer: `Yes. When your free runs are gone, the app offers ${PACK_RUNS} more runs for ${PACK_PRICE_LABEL} once. Pack runs never expire and keep the same features as a free account, including your last three applications. Pro is $19/month for 100 runs, the full requirements list, draft bullets, cover letter controls, and full history.`,
   },
 ];
 
