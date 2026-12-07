@@ -13,7 +13,7 @@ export const SUPPORT_EMAIL = 'info@deltaresume.com';
 
 export const TERMS_OF_SERVICE: LegalDocument = {
   title: 'Terms of Service',
-  lastUpdated: 'July 5, 2026',
+  lastUpdated: 'December 7, 2026',
   sections: [
     {
       heading: '1. Acceptance of Terms',
@@ -31,8 +31,8 @@ export const TERMS_OF_SERVICE: LegalDocument = {
     {
       heading: '3. Accounts and Credits',
       paragraphs: [
-        'You may use the Service as a guest with one free tailor run, or create a free account for additional runs and export. One credit is consumed per tailoring run. Export is included with a free account, in your original Word formatting or on a clean template.',
-        'Paid subscriptions renew automatically until cancelled. You may cancel at any time, and cancellation takes effect at the end of the current billing period. Except where required by law, payments are non-refundable.',
+        'You may use the Service as a guest with one free tailor run, or create a free account for additional runs and export. One run is consumed per tailoring run. Export is included with a free account, in your original Word formatting or on a clean template.',
+        'Paid subscriptions renew automatically until cancelled. You may cancel at any time, and cancellation takes effect at the end of the current billing period. You can also buy a one-time pack of runs through Stripe. Pack runs never expire and do not include Pro features. Except where required by law, payments are non-refundable.',
       ],
     },
     {
@@ -74,7 +74,7 @@ export const TERMS_OF_SERVICE: LegalDocument = {
 
 export const PRIVACY_POLICY: LegalDocument = {
   title: 'Privacy Policy',
-  lastUpdated: 'September 13, 2026',
+  lastUpdated: 'December 7, 2026',
   sections: [
     {
       heading: '1. Information We Collect',
@@ -99,7 +99,7 @@ export const PRIVACY_POLICY: LegalDocument = {
     {
       heading: '3. Third-Party Services',
       paragraphs: [
-        'Clerk handles authentication and billing, including payment processing. We never see or store your full payment details.',
+        'Clerk handles authentication and subscription billing. One-time pack purchases are processed by Stripe. We never see or store your full payment details.',
         'Anthropic processes resume and job description text to generate suggestions, subject to their data usage policies.',
         'Sentry receives error and performance diagnostics to help us operate and improve the Service. Session replays are privacy-masked and captured only when an error occurs.',
       ],

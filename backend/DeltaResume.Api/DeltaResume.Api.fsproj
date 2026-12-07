@@ -18,6 +18,7 @@
     <Compile Include="Application/TailorRunService.fs" />
     <Compile Include="Infrastructure/PostgresRepository.fs" />
     <Compile Include="Infrastructure/CreditStore.fs" />
+    <Compile Include="Infrastructure/StripePack.fs" />
     <Compile Include="Infrastructure/ClerkUsers.fs" />
     <Compile Include="Infrastructure/ClaudeSentry.fs" />
     <Compile Include="Infrastructure/AnthropicEngine.fs" />
@@ -38,6 +39,7 @@
     <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="10.0.9" />
     <PackageReference Include="Npgsql" Version="9.0.4" />
     <PackageReference Include="Sentry.AspNetCore" Version="6.6.0" />
+    <PackageReference Include="Stripe.net" Version="53.2.0" />
   </ItemGroup>
 
 </Project>

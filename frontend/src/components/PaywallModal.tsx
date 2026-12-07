@@ -1,10 +1,23 @@
-import { useEffect, useRef } from 'react';
-import { FocusTrap, List, Modal, Paper, Stack, Text, ThemeIcon, Title } from '@mantine/core';
+import { useEffect, useRef, useState } from 'react';
+import {
+  FocusTrap,
+  List,
+  Modal,
+  Paper,
+  SimpleGrid,
+  Stack,
+  Text,
+  ThemeIcon,
+  Title,
+} from '@mantine/core';
 import { SignUp, useAuth, useUser } from '@clerk/clerk-react';
 import { IconCheck } from '@tabler/icons-react';
 import { AnalyticsEvents, trackEvent } from '../lib/analytics';
-import { extraFreeRunsAfterSignup } from '../lib/constants';
+import { createPackCheckout } from '../lib/api';
+import { extraFreeRunsAfterSignup, moreFreeRunsPhrase } from '../lib/constants';
+import { writePackCheckoutStash } from '../lib/packCheckoutStash';
 import type { PaywallReason } from '../lib/types';
+import PackOfferCard from './PackOfferCard';
 import ProFeatureList from './ProFeatureList';
 import ProPlanShowcase from './ProPlanShowcase';
 
@@ -50,20 +63,38 @@ type PaywallModalProps = {
   opened: boolean;
   reason: PaywallReason;
   freeCreditTotal: number | null;
+  resumeText: string;
+  jobDescription: string;
+  resumeName: string;
+  creditsResetsAt: string | null;
   onClose: () => void;
   onSubscriptionChange: () => void;
 };
+
+const formatResetDate = (resetsAt: string): string =>
+  new Date(resetsAt).toLocaleDateString(undefined, {
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+    timeZone: 'UTC',
+  });
 
 const PaywallModal = ({
   opened,
   reason,
   freeCreditTotal,
+  resumeText,
+  jobDescription,
+  resumeName,
+  creditsResetsAt,
   onClose,
   onSubscriptionChange,
 }: PaywallModalProps) => {
   const { isSignedIn } = useUser();
   const { has } = useAuth();
   const wasSignedOutRef = useRef(false);
+  const [isBuyingPack, setIsBuyingPack] = useState(false);
+  const [packCheckoutError, setPackCheckoutError] = useState<string | null>(null);
 
   const hasProPlan = has?.({ plan: 'pro' }) ?? false;
 
@@ -93,7 +124,10 @@ const PaywallModal = ({
 
   if (hasProPlan) return null;
 
-  const extraFreeRuns = freeCreditTotal !== null ? extraFreeRunsAfterSignup(freeCreditTotal) : 3;
+  const extraFreeRuns =
+    freeCreditTotal !== null ? extraFreeRunsAfterSignup(freeCreditTotal) : null;
+  const extraRunsPhrase =
+    extraFreeRuns === null ? 'more runs' : moreFreeRunsPhrase(extraFreeRuns);
 
   const signedInTitle =
     reason === 'savedLimit'
@@ -104,7 +138,7 @@ const PaywallModal = ({
           ? 'Upgrade to unlock missing requirements'
           : reason === 'upgrade'
             ? 'Upgrade to Pro'
-            : 'Upgrade to keep tailoring';
+            : 'Keep tailoring';
   const signedInHeading =
     reason === 'savedLimit'
       ? 'You\u2019ve reached your saved resume limit'
@@ -114,9 +148,11 @@ const PaywallModal = ({
           ? 'See exactly what the job asks for that you\u2019re missing'
           : reason === 'upgrade'
             ? 'Never send an untailored resume again'
-            : reason === 'credits'
-              ? 'You\u2019re out of credits'
-              : 'You\u2019re signed in';
+            : hasProPlan
+              ? 'You\u2019ve used this month\u2019s Pro runs'
+              : freeCreditTotal !== null
+                ? `You\u2019ve used your ${freeCreditTotal} free ${freeCreditTotal === 1 ? 'run' : 'runs'}`
+                : 'You\u2019re out of runs';
   const signedInDescription =
     reason === 'savedLimit'
       ? 'Go Pro to save up to 10 resumes and keep every application in one place.'
@@ -126,7 +162,11 @@ const PaywallModal = ({
           ? 'Pro shows the full requirements list, not just the first gap, plus a ready-to-edit bullet for each.'
           : reason === 'upgrade'
             ? 'Tailor every application, fill every gap, and keep your full history.'
-            : 'Go Pro to keep tailoring without interruption.';
+            : hasProPlan
+              ? creditsResetsAt
+                ? `Your allowance resets ${formatResetDate(creditsResetsAt)}.`
+                : 'Your allowance resets with your billing period.'
+              : 'Your resume and job post are kept while you check out.';
   const signedOutHeading =
     reason === 'savedLimit'
       ? 'Save more resumes with Pro'
@@ -153,16 +193,16 @@ const PaywallModal = ({
           : reason === 'upgrade'
             ? 'Sign in to continue \u2014 it takes seconds with Google.'
             : reason === 'credits'
-              ? `Create a free account for ${extraFreeRuns} more.`
+              ? `Create a free account for ${extraRunsPhrase} and DOCX or PDF export.`
               : reason === 'export'
                 ? 'Export as DOCX or PDF with a free account.'
                 : reason === 'signUp'
-                  ? `Want ${extraFreeRuns} more free runs? Create a free account. This result is saved to Your applications and you can export it as DOCX or PDF.`
+                  ? `Want ${extraRunsPhrase}? Create a free account. This result is saved to Your applications and you can export it as DOCX or PDF.`
                   : null;
   const showFreeAccountBenefits =
     reason === 'signUp' || reason === 'export' || reason === 'credits';
   const freeAccountBenefits = [
-    `${extraFreeRuns} more free runs`,
+    extraRunsPhrase,
     'Saved history in Your applications',
     'DOCX and PDF export',
   ];
@@ -173,11 +213,26 @@ const PaywallModal = ({
     onClose();
   };
 
+  const handleGetPack = async () => {
+    setPackCheckoutError(null);
+    setIsBuyingPack(true);
+    writePackCheckoutStash({ resumeText, jobDescription, resumeName });
+    try {
+      const { url } = await createPackCheckout();
+      window.location.assign(url);
+    } catch {
+      setIsBuyingPack(false);
+      setPackCheckoutError("Couldn't start checkout. Try again.");
+    }
+  };
+
+  const showPackOffer = isSignedIn && reason === 'credits';
+
   return (
     <Modal
       opened={opened}
       onClose={onClose}
-      size="md"
+      size={showPackOffer ? 'lg' : 'md'}
       centered
       withCloseButton
       radius="lg"
@@ -193,10 +248,39 @@ const PaywallModal = ({
               {signedInDescription}
             </Text>
           </div>
-          <ProPlanShowcase
-            onCheckoutOpen={onClose}
-            onSubscriptionComplete={handleSubscriptionComplete}
-          />
+          {showPackOffer ? (
+            <>
+              <SimpleGrid cols={{ base: 1, sm: hasProPlan ? 1 : 2 }} spacing="md">
+                <PackOfferCard
+                  variant="paywall"
+                  isBuying={isBuyingPack}
+                  onBuy={() => void handleGetPack()}
+                />
+                {!hasProPlan && (
+                  <ProPlanShowcase
+                    size="lg"
+                    onCheckoutOpen={onClose}
+                    onSubscriptionComplete={handleSubscriptionComplete}
+                  />
+                )}
+              </SimpleGrid>
+              {packCheckoutError && (
+                <Text size="sm" c="red" ta="center">
+                  {packCheckoutError}
+                </Text>
+              )}
+              {!hasProPlan && (
+                <Text size="xs" c="dimmed" ta="center">
+                  Unused pack runs stay on your account if you go Pro later.
+                </Text>
+              )}
+            </>
+          ) : (
+            <ProPlanShowcase
+              onCheckoutOpen={onClose}
+              onSubscriptionComplete={handleSubscriptionComplete}
+            />
+          )}
         </Stack>
       ) : (
         <Stack gap="md" align="center">

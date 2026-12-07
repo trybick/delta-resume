@@ -157,6 +157,7 @@ export const coverLetterToneOptions: { value: CoverLetterTone; label: string }[]
 export type CreditStatus = {
   remaining: number;
   total: number;
+  packRemaining: number;
   plan: string;
   isAuthenticated: boolean;
   freeAccountTotal: number;

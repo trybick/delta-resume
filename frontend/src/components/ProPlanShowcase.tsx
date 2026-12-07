@@ -21,13 +21,18 @@ import FeatureRow from './FeatureRow';
 type BillingPeriod = 'month' | 'annual';
 
 type ProPlanShowcaseProps = {
+  size?: 'md' | 'lg';
   onCheckoutOpen: () => void;
   onSubscriptionComplete: () => void;
 };
 
-const ProPlanShowcase = ({ onCheckoutOpen, onSubscriptionComplete }: ProPlanShowcaseProps) => {
+const ProPlanShowcase = ({
+  size = 'md',
+  onCheckoutOpen,
+  onSubscriptionComplete,
+}: ProPlanShowcaseProps) => {
   const { isSignedIn } = useUser();
-  const [billingPeriod, setBillingPeriod] = useState<BillingPeriod>('annual');
+  const [billingPeriod, setBillingPeriod] = useState<BillingPeriod>('month');
   const {
     monthlyPrice,
     annualMonthlyPrice,
@@ -123,7 +128,7 @@ const ProPlanShowcase = ({ onCheckoutOpen, onSubscriptionComplete }: ProPlanShow
 
         <Stack gap="sm">
           {PRO_FEATURES.map((feature) => (
-            <FeatureRow key={feature.title} feature={feature} compact={false} />
+            <FeatureRow key={feature.title} feature={feature} compact={size !== 'lg'} />
           ))}
         </Stack>
 
@@ -155,7 +160,7 @@ const ProPlanShowcase = ({ onCheckoutOpen, onSubscriptionComplete }: ProPlanShow
         )}
 
         <Text size="xs" c="dimmed" ta="center">
-          Cancel anytime. Your credits renew every month.
+          Cancel anytime. Your runs renew every month.
         </Text>
       </Stack>
     </Paper>

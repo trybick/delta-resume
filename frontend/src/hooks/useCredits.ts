@@ -8,7 +8,7 @@ type UseCreditsResult = {
   creditsLabel: string | null;
   isLoadingCredits: boolean;
   creditsError: boolean;
-  loadCredits: () => Promise<void>;
+  loadCredits: () => Promise<CreditStatus | null>;
 };
 
 export const useCredits = (): UseCreditsResult => {
@@ -20,10 +20,13 @@ export const useCredits = (): UseCreditsResult => {
     setIsLoadingCredits(true);
     setCreditsError(false);
     try {
-      setCredits(await getCredits());
+      const next = await getCredits();
+      setCredits(next);
+      return next;
     } catch {
       setCredits(null);
       setCreditsError(true);
+      return null;
     } finally {
       setIsLoadingCredits(false);
     }
@@ -31,12 +34,15 @@ export const useCredits = (): UseCreditsResult => {
 
   const outOfCredits = credits !== null && credits.remaining <= 0;
 
+  const packRemaining = credits?.packRemaining ?? 0;
   const creditsLabel =
     credits === null
       ? null
       : credits.plan === 'pro'
         ? null
-        : `${credits.remaining} free ${credits.remaining === 1 ? 'credit' : 'credits'}`;
+        : packRemaining > 0
+          ? `${credits.remaining} ${credits.remaining === 1 ? 'run' : 'runs'}`
+          : `${credits.remaining} free ${credits.remaining === 1 ? 'run' : 'runs'}`;
 
   return {
     credits,

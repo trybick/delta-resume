@@ -29,7 +29,7 @@ type TailorResultsSectionProps = {
   isProPlan: boolean;
   isGuest: boolean;
   showSignupBanner: boolean;
-  freeAccountTotal: number;
+  freeAccountTotal: number | undefined;
   onSignupBannerClick: () => void;
   onSignupBannerDismiss: () => void;
   initialDecisions?: Record<string, ChangeDecision>;

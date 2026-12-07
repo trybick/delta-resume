@@ -1,17 +1,20 @@
 import { ActionIcon, Button, Group, Paper, Stack, Text, ThemeIcon } from '@mantine/core';
 import { IconCheck, IconGift, IconX } from '@tabler/icons-react';
-import { extraFreeRunsAfterSignup } from '../lib/constants';
+import { extraFreeRunsAfterSignup, moreFreeRunsPhrase } from '../lib/constants';
 
 type SignupBannerProps = {
-  freeAccountTotal: number;
+  freeAccountTotal: number | undefined;
   onSignUpClick: () => void;
   onDismiss: () => void;
 };
 
 const SignupBanner = ({ freeAccountTotal, onSignUpClick, onDismiss }: SignupBannerProps) => {
-  const extraRuns = extraFreeRunsAfterSignup(freeAccountTotal);
+  const extraRunsPhrase =
+    freeAccountTotal == null
+      ? 'more runs'
+      : moreFreeRunsPhrase(extraFreeRunsAfterSignup(freeAccountTotal));
   const perks = [
-    `${extraRuns} more free runs`,
+    extraRunsPhrase,
     'This result saved to Your applications',
     'DOCX and PDF export',
   ];
@@ -50,7 +53,7 @@ const SignupBanner = ({ freeAccountTotal, onSignUpClick, onDismiss }: SignupBann
         <Stack gap="sm" style={{ flex: 1, minWidth: 0 }}>
           <Stack gap={2}>
             <Text fw={700} lh={1.3}>
-              Like what you see? Get {extraRuns} more free runs.
+              Like what you see? Get {extraRunsPhrase}.
             </Text>
             <Text size="sm" c="dimmed" lh={1.45}>
               A free account takes seconds with Google. No card required.

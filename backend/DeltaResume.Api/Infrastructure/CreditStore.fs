@@ -48,6 +48,58 @@ type PostgresCreditStore(connectionString: string) =
             return used
         }
 
+    let packRemainingCommand (userId: string) (transaction: NpgsqlTransaction) (cancellationToken: CancellationToken) =
+        CommandDefinition(
+            """
+            SELECT GREATEST(
+                0,
+                (SELECT COALESCE(SUM(runs), 0) FROM pack_purchases WHERE user_id = @UserId)
+                - (SELECT COUNT(*) FROM credit_usage
+                   WHERE user_id = @UserId AND period = @Period AND status = @Status)
+            )::int
+            """,
+            {| UserId = userId
+               Period = UsagePeriod.toString Pack
+               Status = CreditUsageStatus.RecordedValue |},
+            transaction,
+            cancellationToken = cancellationToken
+        )
+
+    let insertUsage
+        (connection: NpgsqlConnection)
+        (transaction: NpgsqlTransaction)
+        (charge: CreditCharge)
+        (period: UsagePeriod)
+        (operationId: OperationId)
+        (cancellationToken: CancellationToken)
+        =
+        connection.ExecuteAsync(
+            CommandDefinition(
+                """
+                INSERT INTO credit_usage
+                    (id, user_id, email, plan, period, feature, status,
+                     ip_hash, fingerprint, user_agent, run_id, used_at)
+                VALUES
+                    (@Id, @UserId, @Email, @Plan, @Period, @Feature, @Status,
+                     @IpHash, @Fingerprint, @UserAgent, @RunId, @UsedAt)
+                """,
+                {| Id = OperationId.value operationId
+                   UserId = charge.UserId |> Option.toObj
+                   Email = charge.Email |> Option.toObj
+                   Plan = CreditPlan.toString charge.Plan
+                   Period = UsagePeriod.toString period
+                   Feature = CreditFeature.toString charge.Feature
+                   Status = CreditUsageStatus.RecordedValue
+                   IpHash = charge.IpHash
+                   Fingerprint = charge.Fingerprint |> Option.toObj
+                   UserAgent = charge.UserAgent |> Option.toObj
+                   RunId = charge.RunId |> Option.toNullable
+                   UsedAt = DateTimeOffset.UtcNow |},
+                transaction,
+                cancellationToken = cancellationToken
+            )
+        )
+
     interface CreditStore with
 
         member _.CountUsage(counters: CreditCounter list, cancellationToken: CancellationToken) : Task<int> =
@@ -81,42 +133,74 @@ type PostgresCreditStore(connectionString: string) =
 
                 let! used = maxUsage connection transaction counters cancellationToken
 
-                if used >= creditLimit then
-                    do! transaction.RollbackAsync(cancellationToken)
-                    return SpendExhausted
-                else
+                if used < creditLimit then
                     let operationId = OperationId.create ()
-
-                    let! _ =
-                        connection.ExecuteAsync(
-                            CommandDefinition(
-                                """
-                                INSERT INTO credit_usage
-                                    (id, user_id, email, plan, period, feature, status,
-                                     ip_hash, fingerprint, user_agent, run_id, used_at)
-                                VALUES
-                                    (@Id, @UserId, @Email, @Plan, @Period, @Feature, @Status,
-                                     @IpHash, @Fingerprint, @UserAgent, @RunId, @UsedAt)
-                                """,
-                                {| Id = OperationId.value operationId
-                                   UserId = charge.UserId |> Option.toObj
-                                   Email = charge.Email |> Option.toObj
-                                   Plan = CreditPlan.toString charge.Plan
-                                   Period = UsagePeriod.toString charge.Period
-                                   Feature = CreditFeature.toString charge.Feature
-                                   Status = CreditUsageStatus.RecordedValue
-                                   IpHash = charge.IpHash
-                                   Fingerprint = charge.Fingerprint |> Option.toObj
-                                   UserAgent = charge.UserAgent |> Option.toObj
-                                   RunId = charge.RunId |> Option.toNullable
-                                   UsedAt = DateTimeOffset.UtcNow |},
-                                transaction,
-                                cancellationToken = cancellationToken
-                            )
-                        )
-
+                    let! _ = insertUsage connection transaction charge charge.Period operationId cancellationToken
                     do! transaction.CommitAsync(cancellationToken)
                     return SpendRecorded operationId
+                else
+                    match charge.UserId with
+                    | None ->
+                        do! transaction.RollbackAsync(cancellationToken)
+                        return SpendExhausted
+                    | Some userId ->
+                        let! packLeft =
+                            connection.ExecuteScalarAsync<int>(
+                                packRemainingCommand userId transaction cancellationToken
+                            )
+
+                        if packLeft <= 0 then
+                            do! transaction.RollbackAsync(cancellationToken)
+                            return SpendExhausted
+                        else
+                            let operationId = OperationId.create ()
+                            let! _ = insertUsage connection transaction charge Pack operationId cancellationToken
+                            do! transaction.CommitAsync(cancellationToken)
+                            return SpendRecorded operationId
+            }
+
+        member _.CountPackRemaining(userId: string, cancellationToken: CancellationToken) : Task<int> =
+            task {
+                use connection = new NpgsqlConnection(connectionString)
+                do! connection.OpenAsync(cancellationToken)
+                return! connection.ExecuteScalarAsync<int>(packRemainingCommand userId null cancellationToken)
+            }
+
+        member _.RecordPackPurchase
+            (
+                sessionId: string,
+                userId: string,
+                runs: int,
+                amountCents: int,
+                priceId: string,
+                cancellationToken: CancellationToken
+            )
+            : Task<unit> =
+            task {
+                use connection = new NpgsqlConnection(connectionString)
+                do! connection.OpenAsync(cancellationToken)
+
+                let! _ =
+                    connection.ExecuteAsync(
+                        CommandDefinition(
+                            """
+                            INSERT INTO pack_purchases
+                                (session_id, user_id, runs, amount_cents, price_id, created_at)
+                            VALUES
+                                (@SessionId, @UserId, @Runs, @AmountCents, @PriceId, @CreatedAt)
+                            ON CONFLICT (session_id) DO NOTHING
+                            """,
+                            {| SessionId = sessionId
+                               UserId = userId
+                               Runs = runs
+                               AmountCents = amountCents
+                               PriceId = priceId
+                               CreatedAt = DateTimeOffset.UtcNow |},
+                            cancellationToken = cancellationToken
+                        )
+                    )
+
+                return ()
             }
 
         member _.MarkRefunded

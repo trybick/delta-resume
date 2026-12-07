@@ -19,7 +19,7 @@ type UpgradeHoverCardProps = {
 
 const UpgradeHoverCard = ({ onUpgradeClick }: UpgradeHoverCardProps) => {
   const { annualMonthlyPrice, monthlyPrice, isLoading: isLoadingProPrice } = useProPlan();
-  const displayedPrice = annualMonthlyPrice ?? monthlyPrice;
+  const displayedPrice = monthlyPrice ?? annualMonthlyPrice;
 
   return (
     <HoverCard
@@ -68,7 +68,7 @@ const UpgradeHoverCard = ({ onUpgradeClick }: UpgradeHoverCardProps) => {
                   {displayedPrice}
                 </Text>
                 <Text size="xs" c="dimmed">
-                  {annualMonthlyPrice ? '/ month, billed annually' : '/ month'}
+                  {monthlyPrice ? '/ month' : '/ month, billed annually'}
                 </Text>
               </Group>
             ) : isLoadingProPrice ? (

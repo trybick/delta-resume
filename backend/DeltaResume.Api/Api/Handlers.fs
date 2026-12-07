@@ -187,9 +187,11 @@ module Handlers =
                    RequiresAuth = not status.IsAuthenticated
                    Message =
                     if status.IsAuthenticated then
-                        "You've used all your credits. Subscribe to Pro to keep tailoring."
+                        "You've used all your runs."
                     else
-                        $"You've used your free run. Create a free account for {CreditPlan.extraFreeRunsAfterSignup} more." |}
+                        let extra = CreditPlan.extraFreeRunsAfterSignup
+                        let more = if extra = 1 then "one more run" else $"{extra} more runs"
+                        $"You've used your free run. Create a free account for {more} and DOCX or PDF export." |}
 
     let private tryBindJson<'T> (ctx: HttpContext) =
         task {
@@ -750,3 +752,94 @@ module Handlers =
                             | None -> return! persistenceFailureResponse next ctx
                             | Some detail -> return! json detail next ctx
             })
+
+    let private packUnavailable: HttpHandler =
+        codedErrorResponse
+            StatusCodes.Status503ServiceUnavailable
+            "pack_unavailable"
+            "Pack checkout is not available."
+
+    let packCheckout: HttpHandler =
+        requireSignedInWithMessage "Sign in to buy a pack." (fun next ctx ->
+            task {
+                match ctx.GetService<StripePackOptions>().Settings with
+                | None -> return! packUnavailable next ctx
+                | Some settings ->
+                    match Identity.resolve (ctx.GetService<IdentityOptions>()) ctx with
+                    | GuestVisitor _ ->
+                        return!
+                            codedErrorResponse
+                                StatusCodes.Status401Unauthorized
+                                "auth_required"
+                                "Sign in to buy a pack."
+                                next
+                                ctx
+                    | AuthenticatedUser(userId, _) ->
+                        try
+                            let! url = StripePack.createCheckout settings userId ctx.RequestAborted
+
+                            if String.IsNullOrWhiteSpace url then
+                                return! packUnavailable next ctx
+                            else
+                                return! json {| Url = url |} next ctx
+                        with
+                        | :? OperationCanceledException when ctx.RequestAborted.IsCancellationRequested ->
+                            return! earlyReturn ctx
+                        | ex ->
+                            SentrySdk.CaptureException(ex) |> ignore
+                            return! packUnavailable next ctx
+            })
+
+    let packWebhook: HttpHandler =
+        fun next ctx ->
+            task {
+                match ctx.GetService<StripePackOptions>().Settings with
+                | None -> return! packUnavailable next ctx
+                | Some settings ->
+                    let signature = ctx.Request.Headers["Stripe-Signature"].ToString()
+
+                    let invalid =
+                        errorResponse StatusCodes.Status400BadRequest "Invalid Stripe webhook."
+
+                    if String.IsNullOrWhiteSpace signature then
+                        return! invalid next ctx
+                    else
+                        use body = new MemoryStream()
+                        do! ctx.Request.Body.CopyToAsync(body, ctx.RequestAborted)
+                        let payload = Text.Encoding.UTF8.GetString(body.ToArray())
+
+                        match StripePack.tryParseEvent settings signature payload with
+                        | None -> return! invalid next ctx
+                        | Some stripeEvent ->
+                            match StripePack.paidSessionId stripeEvent with
+                            | None -> return! setStatusCode StatusCodes.Status200OK next ctx
+                            | Some sessionId ->
+                                try
+                                    match! StripePack.loadPaidPurchase settings sessionId ctx.RequestAborted with
+                                    | Error "unpaid" -> return! setStatusCode StatusCodes.Status200OK next ctx
+                                    | Error reason ->
+                                        SentrySdk.CaptureMessage($"Pack webhook paid session skipped: {reason}")
+                                        |> ignore
+
+                                        return! setStatusCode StatusCodes.Status200OK next ctx
+                                    | Ok purchase ->
+                                        let store = ctx.GetService<CreditStore>()
+
+                                        do!
+                                            store.RecordPackPurchase(
+                                                purchase.SessionId,
+                                                purchase.UserId,
+                                                purchase.Runs,
+                                                purchase.AmountCents,
+                                                purchase.PriceId,
+                                                ctx.RequestAborted
+                                            )
+
+                                        return! setStatusCode StatusCodes.Status200OK next ctx
+                                with
+                                | :? OperationCanceledException when ctx.RequestAborted.IsCancellationRequested ->
+                                    return! earlyReturn ctx
+                                | ex ->
+                                    SentrySdk.CaptureException(ex) |> ignore
+                                    return! persistenceFailureResponse next ctx
+            }

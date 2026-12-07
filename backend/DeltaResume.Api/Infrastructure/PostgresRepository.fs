@@ -70,6 +70,18 @@ module Schema =
             CREATE INDEX IF NOT EXISTS idx_credit_usage_email
                 ON credit_usage (email);
 
+            CREATE TABLE IF NOT EXISTS pack_purchases (
+                session_id TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                runs INTEGER NOT NULL,
+                amount_cents INTEGER NOT NULL,
+                price_id TEXT NOT NULL,
+                created_at TIMESTAMPTZ NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_pack_purchases_user
+                ON pack_purchases (user_id);
+
             CREATE TABLE IF NOT EXISTS saved_resumes (
                 id UUID PRIMARY KEY,
                 owner_key TEXT NOT NULL,

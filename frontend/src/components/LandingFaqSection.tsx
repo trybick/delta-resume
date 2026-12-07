@@ -43,6 +43,11 @@ const FAQ_ITEMS: FaqItem[] = [
     answer:
       'Yes. Every tailor run writes a matching cover letter from the same resume and job post. Pro lets you choose the length and tone.',
   },
+  {
+    question: 'Can I buy more runs without a subscription?',
+    answer:
+      'Yes. When your free runs are gone, the app offers 10 more runs for $9 once. Pack runs never expire and keep the same features as a free account, including your last three applications. Pro is $19/month for 100 runs, the full requirements list, draft bullets, cover letter controls, and full history.',
+  },
 ];
 
 const LandingFaqSection = () => {

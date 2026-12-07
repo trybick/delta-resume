@@ -118,7 +118,7 @@ module CreditPlan =
     let creditLimit (plan: CreditPlan) : int =
         match plan with
         | GuestPlan -> 1
-        | FreePlan -> 4
+        | FreePlan -> 2
         | ProPlan -> 100
 
     let freeAccountTotal : int = creditLimit FreePlan
@@ -163,12 +163,14 @@ module CreditUsageStatus =
 
 type UsagePeriod =
     | Lifetime
+    | Pack
     | Cycle of label: string
 
 module UsagePeriod =
     let toString (period: UsagePeriod) : string =
         match period with
         | Lifetime -> "lifetime"
+        | Pack -> "pack"
         | Cycle label -> label
 
     /// Fallback when we have no real billing anchor (e.g. Clerk billing lookup
@@ -243,6 +245,18 @@ type CreditStore =
     abstract member TryRecordUsage:
         charge: CreditCharge * counters: CreditCounter list * creditLimit: int * cancellationToken: CancellationToken ->
             Task<CreditSpendResult>
+
+    abstract member CountPackRemaining:
+        userId: string * cancellationToken: CancellationToken -> Task<int>
+
+    abstract member RecordPackPurchase:
+        sessionId: string *
+        userId: string *
+        runs: int *
+        amountCents: int *
+        priceId: string *
+        cancellationToken: CancellationToken ->
+            Task<unit>
 
     abstract member MarkRefunded:
         operationId: OperationId * cancellationToken: CancellationToken -> Task<unit>

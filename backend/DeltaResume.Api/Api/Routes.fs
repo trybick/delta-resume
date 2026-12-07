@@ -43,4 +43,9 @@ module Routes =
               >=> routef "/api/runs/%s" (fun runId -> RateLimit.loosePolicy >=> Handlers.patchTailorRun runId)
               DELETE
               >=> routef "/api/runs/%s" (fun runId -> RateLimit.loosePolicy >=> Handlers.deleteTailorRun runId)
+              POST
+              >=> route "/api/packs/checkout"
+              >=> RateLimit.loosePolicy
+              >=> Handlers.packCheckout
+              POST >=> route "/api/packs/webhook" >=> Handlers.packWebhook
               setStatusCode 404 >=> json {| Message = "Not found" |} ]
