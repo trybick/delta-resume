@@ -296,7 +296,7 @@ const App = () => {
       } catch {
         return;
       }
-      if (!trackEvent('sign_up', params)) return;
+      if (!trackEvent(AnalyticsEvents.SignUp, params)) return;
       try {
         localStorage.setItem(key, '1');
       } catch {

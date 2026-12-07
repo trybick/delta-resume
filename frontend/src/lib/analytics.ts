@@ -13,6 +13,7 @@ export const AnalyticsEvents = {
   UpgradeToProHeader: 'upgrade_to_pro_header',
   SeePlanDetails: 'see_plan_details',
   SignIn: 'sign_in',
+  SignUp: 'sign_up',
   UserButtonOpen: 'user_button_open',
   RetryCredits: 'retry_credits',
 
