@@ -263,8 +263,8 @@ const LandingStrip = ({
                   Simple pricing
                 </Title>
                 <Text size="sm" c="dimmed" ta="center" maw={520}>
-                  Try it free, no account needed. Need more? Buy {PACK_RUNS} runs once, or go Pro for the
-                  full requirements list, draft bullets, and full history.
+                  Try it free, no account needed. Need more? Buy {PACK_RUNS} runs once, or go Pro
+                  for the full requirements list, draft bullets, and full history.
                 </Text>
               </Stack>
               <SimpleGrid cols={{ base: 1, sm: 3 }} spacing="lg" w="100%">

@@ -48,6 +48,14 @@ type PostgresCreditStore(connectionString: string) =
             return used
         }
 
+    let advisoryLockCommand (key: string) (transaction: NpgsqlTransaction) (cancellationToken: CancellationToken) =
+        CommandDefinition(
+            "SELECT pg_advisory_xact_lock(hashtextextended(@LockKey, 0))",
+            {| LockKey = key |},
+            transaction,
+            cancellationToken = cancellationToken
+        )
+
     let packRemainingCommand (userId: string) (transaction: NpgsqlTransaction) (cancellationToken: CancellationToken) =
         CommandDefinition(
             """
@@ -119,15 +127,7 @@ type PostgresCreditStore(connectionString: string) =
                 use transaction = transactionValue
 
                 for key in counters |> List.map lockKey |> List.distinct |> List.sort do
-                    let! _ =
-                        connection.ExecuteAsync(
-                            CommandDefinition(
-                                "SELECT pg_advisory_xact_lock(hashtextextended(@LockKey, 0))",
-                                {| LockKey = key |},
-                                transaction,
-                                cancellationToken = cancellationToken
-                            )
-                        )
+                    let! _ = connection.ExecuteAsync(advisoryLockCommand key transaction cancellationToken)
 
                     ()
 
@@ -146,12 +146,7 @@ type PostgresCreditStore(connectionString: string) =
                     | Some userId ->
                         let! _ =
                             connection.ExecuteAsync(
-                                CommandDefinition(
-                                    "SELECT pg_advisory_xact_lock(hashtextextended(@LockKey, 0))",
-                                    {| LockKey = sprintf "pack:%s" userId |},
-                                    transaction,
-                                    cancellationToken = cancellationToken
-                                )
+                                advisoryLockCommand (sprintf "pack:%s" userId) transaction cancellationToken
                             )
 
                         let! packLeft =

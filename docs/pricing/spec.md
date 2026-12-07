@@ -63,7 +63,7 @@ There is no stored balance today. Remaining runs are the plan limit minus a coun
 - The Stripe variables are optional at startup so local dev still runs. Without them the checkout route returns 503.
 - The frontend hardcodes "10 runs" and "$9" in `constants.ts`. A price change needs a copy edit anyway.
 - `PaywallModal` with reason `credits` and a signed-in user renders the new pack card beside `ProPlanShowcase` at `size="lg"`. For a Pro account it renders the pack card alone, so drop the early return and auto-close for that reason only.
-- **Get 10 runs** saves `resumeText`, `jobDescription`, and the resume name to `sessionStorage`, calls the checkout route, and sends the browser to `url`. On load with a `pack` query param, restore the inputs and remove the param with `history.replaceState`.
+- **Get 10 runs** saves `resumeText` and `jobDescription` to `sessionStorage` only, calls the checkout route, and sends the browser to `url`. On load with a `pack` query param, restore the inputs and remove the param with `history.replaceState`.
 - On `pack=success`, poll `getCredits` every 2 seconds for up to 20 seconds until `remaining` is above zero. If it times out, say "Payment received. Your runs will show up shortly. Refresh if they don't."
 - The tailor button reads "Use a pack run" when the plan is Pro and `remaining` equals `packRemaining`.
 - Landing card, FAQ, terms, and privacy copy ship in this phase, not before packs are for sale.
