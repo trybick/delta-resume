@@ -31,6 +31,7 @@ import {
   readPendingRunForThisLoad,
   writePendingRun,
 } from './lib/pendingRunStash';
+import { clearPackCheckoutStash, readPackCheckoutStash } from './lib/packCheckoutStash';
 import { subscribeToRateLimit } from './lib/rateLimitNotice';
 import { buildDecisionMap } from './lib/runDecisions';
 import { formatDefaultResumeName } from './lib/formatDefaultResumeName';
@@ -145,6 +146,8 @@ const App = () => {
   const resultsSectionRef = useRef<HTMLDivElement>(null);
   const restoredPendingRunRef = useRef(false);
   const claimedPendingRunRef = useRef(false);
+  const packReturnHandledRef = useRef(false);
+  const [packNotice, setPackNotice] = useState<'confirming' | 'timeout' | null>(null);
 
   const { credits, outOfCredits, creditsLabel, isLoadingCredits, creditsError, loadCredits } =
     useCredits();
@@ -236,14 +239,15 @@ const App = () => {
       : proSubscriptionItem.planPeriod === 'month' && proSubscriptionItem.periodEnd !== null
         ? proSubscriptionItem.periodEnd.toISOString()
         : getNextMonthlyResetAt(proSubscriptionItem.periodStart).toISOString();
-  const freeAccountTotal = credits?.freeAccountTotal ?? 4;
-  const freeCreditTotal = credits !== null && credits.plan !== 'pro' ? freeAccountTotal : null;
+  const freeAccountTotal = credits?.freeAccountTotal;
+  const freeCreditTotal =
+    credits !== null && credits.plan !== 'pro' ? credits.freeAccountTotal : null;
   const freeTrialLabel = !isGuest
     ? null
     : credits === null
       ? 'Free to try · no account needed'
       : credits.remaining > 0
-        ? `${credits.remaining} free ${credits.remaining === 1 ? 'credit' : 'credits'} · no account needed`
+        ? `${credits.remaining} free ${credits.remaining === 1 ? 'run' : 'runs'} · no account needed`
         : null;
   const planLoaded = credits !== null;
   const lowCredits =
@@ -339,6 +343,46 @@ const App = () => {
     }
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
+
+  useEffect(() => {
+    if (!isLoaded) return;
+    const params = new URLSearchParams(window.location.search);
+    const pack = params.get('pack');
+    if (pack !== 'success' && pack !== 'cancelled') return;
+    if (packReturnHandledRef.current) return;
+    packReturnHandledRef.current = true;
+
+    const stash = readPackCheckoutStash();
+    clearPackCheckoutStash();
+    if (stash?.resumeText) hydrateFromRun(stash.resumeText);
+    if (stash?.jobDescription) setJobDescription(stash.jobDescription);
+
+    params.delete('pack');
+    const query = params.toString();
+    window.history.replaceState(
+      {},
+      '',
+      `${window.location.pathname}${query ? `?${query}` : ''}${window.location.hash}`,
+    );
+    setView('tool');
+
+    if (pack !== 'success') return;
+    if (!isSignedIn) return;
+
+    setPackNotice('confirming');
+    void (async () => {
+      const deadline = Date.now() + 20000;
+      while (Date.now() < deadline) {
+        const status = await loadCredits();
+        if (status !== null && status.remaining > 0) {
+          setPackNotice(null);
+          return;
+        }
+        await new Promise((resolve) => window.setTimeout(resolve, 2000));
+      }
+      setPackNotice('timeout');
+    })();
+  }, [hydrateFromRun, isLoaded, isSignedIn, loadCredits]);
 
   const handleReviewStateChange = useCallback(
     (nextDecisions: Record<string, ChangeDecision>, nextAddedBullets: AddedBullet[]) => {
@@ -563,6 +607,7 @@ const App = () => {
 
   const handleTailor = async () => {
     if (tailorActionInFlightRef.current) return;
+    if (packNotice === 'confirming') return;
     if (outOfCredits) {
       openPaywall(isGuest ? 'signUp' : 'credits');
       return;
@@ -615,6 +660,7 @@ const App = () => {
       <AppHeader
         creditsLabel={creditsLabel}
         creditsRemaining={credits === null ? null : credits.remaining}
+        packRemaining={credits?.packRemaining ?? 0}
         creditsResetsAt={proCreditsResetsAt}
         outOfCredits={outOfCredits}
         lowCredits={lowCredits}
@@ -634,6 +680,28 @@ const App = () => {
       />
 
       <Container size="xl" py="xl" w="100%" style={{ flexGrow: 1 }}>
+        {packNotice === 'confirming' && (
+          <Alert
+            color="cyan"
+            icon={<IconAlertCircle size={18} />}
+            title="Confirming payment"
+            mb="lg"
+          >
+            Payment received. Checking for your runs…
+          </Alert>
+        )}
+        {packNotice === 'timeout' && (
+          <Alert
+            color="orange"
+            icon={<IconAlertCircle size={18} />}
+            title="Runs pending"
+            withCloseButton
+            onClose={() => setPackNotice(null)}
+            mb="lg"
+          >
+            Payment received. Your runs will show up shortly. Refresh if they don&apos;t.
+          </Alert>
+        )}
         {rateLimitMessage && (
           <Alert
             color="orange"
@@ -747,6 +815,9 @@ const App = () => {
         opened={paywallReason !== null}
         reason={paywallReason ?? 'credits'}
         freeCreditTotal={freeCreditTotal}
+        resumeText={resumeText}
+        jobDescription={jobDescription}
+        creditsResetsAt={proCreditsResetsAt}
         onClose={closePaywall}
         onSubscriptionChange={loadCredits}
       />

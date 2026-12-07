@@ -22,6 +22,7 @@ import { appTheme, spaceGroteskStack } from '../lib/theme';
 type AppHeaderProps = {
   creditsLabel: string | null;
   creditsRemaining: number | null;
+  packRemaining: number;
   creditsResetsAt: string | null;
   outOfCredits: boolean;
   lowCredits: boolean;
@@ -51,6 +52,7 @@ const formatCreditsResetAt = (resetsAt: string): string =>
 const AppHeader = ({
   creditsLabel,
   creditsRemaining,
+  packRemaining,
   creditsResetsAt,
   outOfCredits,
   lowCredits,
@@ -113,13 +115,25 @@ const AppHeader = ({
   const proCreditsLabel =
     creditsRemaining === null
       ? 'Pro'
-      : `Pro · ${creditsRemaining} ${creditsRemaining === 1 ? 'credit' : 'credits'}`;
+      : `Pro · ${creditsRemaining} ${creditsRemaining === 1 ? 'run' : 'runs'}`;
   const compactProCreditsLabel = creditsRemaining === null ? 'Pro' : `Pro · ${creditsRemaining}`;
 
+  const includedRemaining =
+    creditsRemaining === null ? null : Math.max(0, creditsRemaining - packRemaining);
+  const splitTooltip =
+    packRemaining > 0 && includedRemaining !== null
+      ? `${includedRemaining} included, ${packRemaining} from packs. One tailor uses one run.`
+      : null;
+  const freeCreditsTooltip =
+    splitTooltip ?? `${creditsLabel} remaining. One run is used when tailoring starts.`;
   const proCreditsTooltip =
-    creditsResetsAt === null
-      ? 'One tailor uses one credit.'
-      : `One tailor uses one credit. Resets ${formatCreditsResetAt(creditsResetsAt)}.`;
+    splitTooltip !== null
+      ? creditsResetsAt === null
+        ? splitTooltip
+        : `${splitTooltip} Resets ${formatCreditsResetAt(creditsResetsAt)}.`
+      : creditsResetsAt === null
+        ? 'One tailor uses one run.'
+        : `One tailor uses one run. Resets ${formatCreditsResetAt(creditsResetsAt)}.`;
 
   const proCreditsBadge = (label: string, compact: boolean) => (
     <Tooltip label={proCreditsTooltip}>
@@ -202,7 +216,7 @@ const AppHeader = ({
           </SignedIn>
           {planLoaded && isProPlan && proCreditsBadge(proCreditsLabel, false)}
           {showCreditsBadge && creditsLabel && (
-            <Tooltip label={`${creditsLabel} remaining. One credit is used when tailoring starts.`}>
+            <Tooltip label={freeCreditsTooltip}>
               <Badge
                 size="lg"
                 variant="light"
@@ -224,7 +238,7 @@ const AppHeader = ({
               style={{ cursor: 'pointer' }}
               onClick={handleRetryCreditsClick}
             >
-              Credits unavailable · Retry
+              Runs unavailable · Retry
             </Badge>
           )}
           {planLoaded && !isProPlan && showUpgradeCta && (
@@ -284,7 +298,7 @@ const AppHeader = ({
               style={{ cursor: 'pointer' }}
               onClick={handleRetryCreditsClick}
             >
-              Retry credits
+              Retry runs
             </Badge>
           )}
           {showCreditsBadge &&
@@ -303,7 +317,7 @@ const AppHeader = ({
             </Button>
           )}
           {showCreditsBadge && planLoaded && !isProPlan && !showUpgradeCta && creditsLabel && (
-            <Tooltip label={`${creditsLabel} remaining. One credit is used when tailoring starts.`}>
+            <Tooltip label={freeCreditsTooltip}>
               <Badge
                 size="lg"
                 variant="light"

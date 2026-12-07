@@ -3,7 +3,11 @@ import { IconSparkles } from '@tabler/icons-react';
 import { AnalyticsEvents, trackEvent } from '../lib/analytics';
 import ResumeInput from './ResumeInput';
 import JobDescriptionInput from './JobDescriptionInput';
-import { extraFreeRunsAfterSignup, getSavedResumeLimit } from '../lib/constants';
+import {
+  extraFreeRunsAfterSignup,
+  getSavedResumeLimit,
+  moreFreeRunsPhrase,
+} from '../lib/constants';
 import type { AttachedFile, CreditStatus, SavedResume, TailorStatus } from '../lib/types';
 
 type TailorFormProps = {
@@ -102,10 +106,7 @@ const TailorForm = ({
         onDeleteSaved={onDeleteSaved}
         onUpgradeClick={onUpgradeClick}
       />
-      <JobDescriptionInput
-        value={jobDescription}
-        onChange={onJobDescriptionChange}
-      />
+      <JobDescriptionInput value={jobDescription} onChange={onJobDescriptionChange} />
       <Stack gap="xs">
         {freeTrialLabel && !outOfCredits && (
           <Badge size="md" variant="light" color="teal" style={{ alignSelf: 'center' }}>
@@ -129,12 +130,21 @@ const TailorForm = ({
               handleTailorAction();
             }}
           >
-            {isTailoring ? 'Tailoring…' : outOfCredits ? 'Get more credits' : 'Tailor Resume'}
+            {isTailoring
+              ? 'Tailoring…'
+              : outOfCredits
+                ? 'Get more runs'
+                : isProPlan &&
+                    credits !== null &&
+                    credits.remaining === credits.packRemaining &&
+                    credits.remaining > 0
+                  ? 'Use a pack run'
+                  : 'Tailor Resume'}
           </Button>
         </Tooltip>
         {creditsError && credits === null && (
           <Text size="xs" c="dimmed" ta="center">
-            Couldn&apos;t load your credits.{' '}
+            Couldn&apos;t load your runs.{' '}
             <Anchor
               component="button"
               type="button"
@@ -156,8 +166,10 @@ const TailorForm = ({
         {outOfCredits && (
           <Text size="xs" c="dimmed" ta="center">
             {credits?.isAuthenticated
-              ? 'You are out of credits. Subscribe to Pro to keep tailoring.'
-              : `Create a free account for ${extraFreeRunsAfterSignup(credits?.freeAccountTotal ?? 4)} more.`}
+              ? 'You are out of runs.'
+              : credits?.freeAccountTotal != null
+                ? `Create a free account for ${moreFreeRunsPhrase(extraFreeRunsAfterSignup(credits.freeAccountTotal))} and DOCX or PDF export.`
+                : 'Create a free account for more runs and DOCX or PDF export.'}
           </Text>
         )}
         {credits !== null &&
@@ -165,7 +177,7 @@ const TailorForm = ({
           !outOfCredits &&
           !inputsUnchangedSinceLastRun && (
             <Text size="xs" c="dimmed" ta="center">
-              {`Uses 1 credit · ${credits.remaining} remaining`}
+              {`Uses 1 run · ${credits.remaining} remaining`}
             </Text>
           )}
       </Stack>

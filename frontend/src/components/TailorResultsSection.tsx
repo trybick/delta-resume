@@ -1,5 +1,11 @@
 import { Alert, Badge, Box, Button, Center, Loader, Stack, Tabs } from '@mantine/core';
-import { IconAlertCircle, IconCheck, IconEyeOff, IconFileText, IconMail } from '@tabler/icons-react';
+import {
+  IconAlertCircle,
+  IconCheck,
+  IconEyeOff,
+  IconFileText,
+  IconMail,
+} from '@tabler/icons-react';
 import { AnalyticsEvents, trackEvent } from '../lib/analytics';
 import { appTheme } from '../lib/theme';
 import ResultsPanel from './ResultsPanel';
@@ -29,7 +35,7 @@ type TailorResultsSectionProps = {
   isProPlan: boolean;
   isGuest: boolean;
   showSignupBanner: boolean;
-  freeAccountTotal: number;
+  freeAccountTotal: number | undefined;
   onSignupBannerClick: () => void;
   onSignupBannerDismiss: () => void;
   initialDecisions?: Record<string, ChangeDecision>;
@@ -106,7 +112,7 @@ const TailorResultsSection = ({
           }}
         >
           {errorMessage}
-          </Alert>
+        </Alert>
       )}
       {showSignupBanner && (
         <SignupBanner

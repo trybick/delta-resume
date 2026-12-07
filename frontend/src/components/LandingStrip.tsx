@@ -31,10 +31,12 @@ import DiffMockExample from './DiffMockExample';
 import LandingCtaBlock from './LandingCtaBlock';
 import LandingFaqSection from './LandingFaqSection';
 import LegalModal from './LegalModal';
+import PackOfferCard from './PackOfferCard';
 import ProFeatureList from './ProFeatureList';
 import { AnalyticsEvents, trackEvent } from '../lib/analytics';
 import { PRIVACY_POLICY } from '../lib/legalContent';
 import type { LegalDocument } from '../lib/legalContent';
+import { PACK_RUNS } from '../lib/constants';
 import { proAccent } from '../lib/proAccent';
 import { useProPlan } from '../hooks/useProPlan';
 
@@ -261,11 +263,11 @@ const LandingStrip = ({
                   Simple pricing
                 </Title>
                 <Text size="sm" c="dimmed" ta="center" maw={520}>
-                  Try it free, no account needed. Upgrade when you want the full requirements list,
-                  draft bullets, cover letter tone, and unlimited history.
+                  Try it free, no account needed. Need more? Buy {PACK_RUNS} runs once, or go Pro
+                  for the full requirements list, draft bullets, and full history.
                 </Text>
               </Stack>
-              <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="lg" w="100%" maw={760}>
+              <SimpleGrid cols={{ base: 1, sm: 3 }} spacing="lg" w="100%">
                 <Card withBorder padding="lg" radius="lg">
                   <Stack gap="md" h="100%">
                     <Stack gap={4}>
@@ -306,6 +308,7 @@ const LandingStrip = ({
                     )}
                   </Stack>
                 </Card>
+                <PackOfferCard variant="landing" />
                 <Paper
                   p="lg"
                   radius="lg"
@@ -385,7 +388,7 @@ const LandingStrip = ({
                 </Paper>
               </SimpleGrid>
               <Text size="xs" c="dimmed" ta="center">
-                Cancel anytime. Pro credits renew every month.
+                Cancel anytime. Pro runs renew every month.
               </Text>
             </Stack>
 

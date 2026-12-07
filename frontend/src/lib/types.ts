@@ -60,10 +60,7 @@ export type ResumeStandaloneBullet = {
 };
 
 export type ResumeBlock =
-  | ResumeEntry
-  | ResumeParagraphNode
-  | ResumeSkillsGroup
-  | ResumeStandaloneBullet;
+  ResumeEntry | ResumeParagraphNode | ResumeSkillsGroup | ResumeStandaloneBullet;
 
 export type ResumeSection = {
   id: string;
@@ -157,6 +154,7 @@ export const coverLetterToneOptions: { value: CoverLetterTone; label: string }[]
 export type CreditStatus = {
   remaining: number;
   total: number;
+  packRemaining: number;
   plan: string;
   isAuthenticated: boolean;
   freeAccountTotal: number;
@@ -215,10 +213,4 @@ export type OriginalDocx = {
 };
 
 export type PaywallReason =
-  | 'credits'
-  | 'savedLimit'
-  | 'upgrade'
-  | 'coverLetter'
-  | 'gaps'
-  | 'signUp'
-  | 'export';
+  'credits' | 'savedLimit' | 'upgrade' | 'coverLetter' | 'gaps' | 'signUp' | 'export';

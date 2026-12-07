@@ -9,6 +9,7 @@ open DeltaResume.Domain
 type CreditStatus =
     { Remaining: int
       Total: int
+      PackRemaining: int
       Plan: CreditPlan
       IsAuthenticated: bool
       FreeAccountTotal: int }
@@ -87,17 +88,26 @@ type CreditService(store: CreditStore, options: IdentityOptions) =
                 return
                     { Remaining = total
                       Total = total
+                      PackRemaining = 0
                       Plan = plan
                       IsAuthenticated = isAuthenticated identity
                       FreeAccountTotal = CreditPlan.freeAccountTotal }
             else
 
             let! used = store.CountUsage(counters ctx identity, cancellationToken)
+
+            let! packRemaining =
+                match identity with
+                | AuthenticatedUser(userId, _) -> store.CountPackRemaining(userId, cancellationToken)
+                | GuestVisitor _ -> Task.FromResult 0
+
             let total = CreditPlan.creditLimit plan
+            let allowanceLeft = max 0 (total - used)
 
             return
-                { Remaining = max 0 (total - used)
+                { Remaining = allowanceLeft + packRemaining
                   Total = total
+                  PackRemaining = packRemaining
                   Plan = plan
                   IsAuthenticated = isAuthenticated identity
                   FreeAccountTotal = CreditPlan.freeAccountTotal }

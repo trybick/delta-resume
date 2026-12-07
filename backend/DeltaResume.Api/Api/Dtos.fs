@@ -140,6 +140,7 @@ type ErrorResponseDto = { Message: string }
 type CreditStatusDto =
     { Remaining: int
       Total: int
+      PackRemaining: int
       Plan: string
       IsAuthenticated: bool
       FreeAccountTotal: int }
@@ -148,6 +149,7 @@ module Mapping =
     let toCreditStatusDto (status: CreditStatus) : CreditStatusDto =
         { Remaining = status.Remaining
           Total = status.Total
+          PackRemaining = status.PackRemaining
           Plan = CreditPlan.toString status.Plan
           IsAuthenticated = status.IsAuthenticated
           FreeAccountTotal = status.FreeAccountTotal }

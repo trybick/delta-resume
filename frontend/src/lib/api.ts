@@ -109,12 +109,12 @@ const throwApiError = async (response: Response): Promise<never> => {
         requiresAuth?: boolean;
       };
       throw new CreditsExhaustedError(
-        body.message ?? 'You are out of credits.',
+        body.message ?? 'You are out of runs.',
         body.requiresAuth ?? true,
       );
     } catch (error) {
       if (error instanceof CreditsExhaustedError) throw error;
-      throw new CreditsExhaustedError('You are out of credits.', true);
+      throw new CreditsExhaustedError('You are out of runs.', true);
     }
   }
   throw new ApiError(response.status, await readErrorMessage(response));
@@ -128,10 +128,18 @@ export const getCredits = async (): Promise<CreditStatus> => {
     return throwApiError(response);
   }
   const data = (await response.json()) as CreditStatus;
-  return {
-    ...data,
-    freeAccountTotal: data.freeAccountTotal ?? 4,
-  };
+  return { ...data, packRemaining: data.packRemaining ?? 0 };
+};
+
+export const createPackCheckout = async (): Promise<{ url: string }> => {
+  const response = await fetch(`${API_BASE_URL}/api/packs/checkout`, {
+    method: 'POST',
+    headers: await buildHeaders(),
+  });
+  if (!response.ok) {
+    return throwApiError(response);
+  }
+  return (await response.json()) as { url: string };
 };
 
 export const postTailor = async (

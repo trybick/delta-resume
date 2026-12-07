@@ -191,6 +191,12 @@ let main args =
     builder.Services.AddSingleton<CreditStore>(fun _ -> PostgresCreditStore(connectionString) :> CreditStore)
     |> ignore
 
+    if StripePackSettings.isPartial () then
+        eprintfn "Warning: Stripe pack env is incomplete; pack checkout returns 503."
+
+    builder.Services.AddSingleton<StripePackOptions>(StripePackOptions(StripePackSettings.tryLoad ()))
+    |> ignore
+
     builder.Services.AddSingleton<DatabaseHealthCheck>(DatabaseHealthCheck(connectionString))
     |> ignore
 

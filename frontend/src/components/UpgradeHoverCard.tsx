@@ -1,12 +1,4 @@
-import {
-  Button,
-  Divider,
-  Group,
-  HoverCard,
-  Skeleton,
-  Stack,
-  Text,
-} from '@mantine/core';
+import { Button, Divider, Group, HoverCard, Skeleton, Stack, Text } from '@mantine/core';
 import { IconSparkles } from '@tabler/icons-react';
 import ProFeatureList from './ProFeatureList';
 import { AnalyticsEvents, trackEvent } from '../lib/analytics';
@@ -19,7 +11,7 @@ type UpgradeHoverCardProps = {
 
 const UpgradeHoverCard = ({ onUpgradeClick }: UpgradeHoverCardProps) => {
   const { annualMonthlyPrice, monthlyPrice, isLoading: isLoadingProPrice } = useProPlan();
-  const displayedPrice = annualMonthlyPrice ?? monthlyPrice;
+  const displayedPrice = monthlyPrice ?? annualMonthlyPrice;
 
   return (
     <HoverCard
@@ -68,7 +60,7 @@ const UpgradeHoverCard = ({ onUpgradeClick }: UpgradeHoverCardProps) => {
                   {displayedPrice}
                 </Text>
                 <Text size="xs" c="dimmed">
-                  {annualMonthlyPrice ? '/ month, billed annually' : '/ month'}
+                  {monthlyPrice ? '/ month' : '/ month, billed annually'}
                 </Text>
               </Group>
             ) : isLoadingProPrice ? (
